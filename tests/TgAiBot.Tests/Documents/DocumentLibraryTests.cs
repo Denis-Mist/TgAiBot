@@ -22,10 +22,10 @@ public sealed class DocumentLibraryTests : IDisposable
     {
         _options = TestEnvironment.KnowledgeBaseOptions();
         _options.SourceDirectory = _folder;
-        _options.SeedDirectory = TestEnvironment.SourceDirectory;
         var options = Options.Create(_options);
         IDocumentExtractor[] extractors =
         [
+            new MarkdownExtractor(NullLogger<MarkdownExtractor>.Instance),
             new PptxExtractor(options, NullLogger<PptxExtractor>.Instance),
             new DocxExtractor(NullLogger<DocxExtractor>.Instance),
             new PdfExtractor(NullLogger<PdfExtractor>.Instance),
@@ -37,46 +37,89 @@ public sealed class DocumentLibraryTests : IDisposable
     }
 
     [Fact]
-    public async Task Working_folder_is_seeded_and_documents_can_be_added_and_deleted()
+    public async Task Knowledge_base_starts_empty_and_documents_can_be_added_and_deleted_one_by_one()
     {
-        var initial = await _provider.InitializeAsync(false, TestContext.Current.CancellationToken);
-        Assert.Equal(2, initial.DocumentCount);
-        Assert.Equal(2, _library.List().Count);
+        var ct = TestContext.Current.CancellationToken;
+        var initial = await _provider.InitializeAsync(false, ct);
+        Assert.Equal(0, initial.DocumentCount);
+        Assert.Empty(_provider.Current.Chunks);
+        Assert.Empty(_library.List());
+
+        // Several uploads in a row, each confirmed separately.
+        foreach (var path in new[] { TestEnvironment.BookletPath, TestEnvironment.PresentationPath })
+        {
+            await using var file = File.OpenRead(path);
+            var result = await _library.AddAsync(Path.GetFileName(path), file, ct);
+            Assert.False(result.Replaced);
+            Assert.True(result.TextBlocks > 0);
+        }
 
         await using var pdf = new MemoryStream(CreatePdf("Dormitory is provided to all non-resident students."));
-        var added = await _library.AddAsync("../Правила общежития.pdf", pdf, TestContext.Current.CancellationToken);
+        var added = await _library.AddAsync("../Правила общежития.pdf", pdf, ct);
 
         Assert.Equal("Правила общежития.pdf", added.FileName);
-        Assert.False(added.Replaced);
         Assert.Equal(3, added.Build.DocumentCount);
+        Assert.Equal(1, added.Build.Added);
         var chunk = Assert.Single(_provider.Current.Chunks, c => c.Chunk.Location.DocumentType == DocumentType.Pdf).Chunk;
         Assert.Equal("«Правила общежития.pdf», страница 1", chunk.Location.ToDisplayString());
         Assert.Contains("non-resident", chunk.Text, StringComparison.Ordinal);
 
-        var afterDelete = await _library.DeleteAsync("Правила общежития.pdf", TestContext.Current.CancellationToken);
-        Assert.Equal(2, afterDelete.DocumentCount);
+        // Every document can be deleted, including the last one.
+        foreach (var document in _library.List())
+        {
+            await _library.DeleteAsync(document.FileName, ct);
+        }
+
+        Assert.Empty(_library.List());
+        Assert.Empty(_provider.Current.Chunks);
+    }
+
+    [Fact]
+    public async Task Markdown_upload_replaces_its_original_in_the_index()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await _provider.InitializeAsync(false, ct);
+        await using (var docx = File.OpenRead(TestEnvironment.BookletPath))
+        {
+            await _library.AddAsync(TestEnvironment.BookletName, docx, ct);
+        }
+
+        Assert.All(_provider.Current.Chunks, c => Assert.Equal(DocumentType.Docx, c.Chunk.FileType));
+
+        var markdown = $"""
+            ---
+            title: Буклет
+            replaces: {TestEnvironment.BookletName}
+            ---
+            <!-- source: {TestEnvironment.BookletName}, page: 2 -->
+            ## Стоимость
+            Стоимость обучения — 999 999 рублей в год.
+            """;
+        await using var md = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(markdown));
+        var result = await _library.AddAsync("буклет.md", md, ct);
+
+        Assert.Equal([TestEnvironment.BookletName], result.Build.Replaced);
+        Assert.Equal(1, result.Build.DocumentCount);
+        var chunk = Assert.Single(_provider.Current.Chunks).Chunk;
+        Assert.Equal(DocumentType.Markdown, chunk.FileType);
+        Assert.Equal("буклет.md", chunk.SourceFile);
+        Assert.Equal($"«{TestEnvironment.BookletName}», страница 2", chunk.Location.ToDisplayString());
+        Assert.True(_library.List().Single(d => d.FileName == TestEnvironment.BookletName).IsReplaced);
     }
 
     [Fact]
     public async Task Invalid_uploads_are_rejected()
     {
         await _provider.InitializeAsync(false, TestContext.Current.CancellationToken);
-        Assert.NotNull(_library.Precheck("notes.txt", 10));
+        Assert.NotNull(_library.Precheck("program.exe", 10));
         Assert.NotNull(_library.Precheck("big.pdf", 30L * 1024 * 1024));
         Assert.Null(_library.Precheck("ok.docx", 1000));
+        Assert.Null(_library.Precheck("notes.md", 1000));
+        Assert.Null(_library.Precheck("notes.txt", 1000));
 
         await using var garbage = new MemoryStream([1, 2, 3, 4]);
         await Assert.ThrowsAsync<DocumentRejectedException>(() => _library.AddAsync("broken.docx", garbage, TestContext.Current.CancellationToken));
-        Assert.Equal(2, _library.List().Count);
-    }
-
-    [Fact]
-    public async Task Last_document_cannot_be_deleted()
-    {
-        await _provider.InitializeAsync(false, TestContext.Current.CancellationToken);
-        await _library.DeleteAsync(TestEnvironment.BookletName, TestContext.Current.CancellationToken);
-        await Assert.ThrowsAsync<DocumentRejectedException>(() =>
-            _library.DeleteAsync(TestEnvironment.PresentationName, TestContext.Current.CancellationToken));
+        Assert.Empty(_library.List());
     }
 
     [Theory]

@@ -68,10 +68,15 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
     internal BotStateStore State { get; } = new(Options.Create(TestEnvironment.KnowledgeBaseOptions()), TimeProvider.System);
 
-    private MessageProcessor Create(IAnswerService answers, ITelegramSender sender, int perMinute = 6)
+    private MessageProcessor Create(IAnswerService answers, ITelegramSender sender, int perMinute = 6, string? documentsFolder = null)
     {
         var telegram = Options.Create(new TelegramOptions { UserRequestsPerMinute = perMinute, AdminIds = $"{AdminId}, 12345" });
         var kbOptions = Options.Create(fixture.KnowledgeOptions);
+        if (documentsFolder is not null)
+        {
+            kbOptions = Options.Create(new KnowledgeBaseOptions { SourceDirectory = documentsFolder, DatabasePath = fixture.KnowledgeOptions.DatabasePath });
+        }
+
         var library = new DocumentLibrary(fixture.Provider, [new DocxExtractor(NullLogger<DocxExtractor>.Instance)], kbOptions, NullLogger<DocumentLibrary>.Instance);
         var panel = new AdminPanel(telegram, Options.Create(new BillingOptions()), Options.Create(new YandexAiOptions()), fixture.Provider,
             library, State, new FakeAiService(configured: false), new StubBilling(), NullLogger<AdminPanel>.Instance);
@@ -163,14 +168,71 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
     }
 
     [Fact]
+    public async Task Admin_document_list_is_paginated()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"tgaibot-pages-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            for (var i = 1; i <= 23; i++)
+            {
+                await File.WriteAllTextAsync(Path.Combine(folder, $"doc{i:00}.md"), "# Документ\nТекст.", TestContext.Current.CancellationToken);
+            }
+
+            var sender = new RecordingSender();
+            using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender, documentsFolder: folder);
+            await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:docs"), TestContext.Current.CancellationToken);
+            await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:docs:2"), TestContext.Current.CancellationToken);
+            await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:docs:99"), TestContext.Current.CancellationToken);
+
+            static string[] Callbacks(object? markup) =>
+                [.. Assert.IsType<InlineKeyboardMarkup>(markup).InlineKeyboard.SelectMany(r => r).Select(b => b.CallbackData!)];
+
+            var first = Callbacks(sender.Markups[0]);
+            Assert.Contains("страница 1 из 3", sender.Messages[0].Text, StringComparison.Ordinal);
+            Assert.Equal(AdminPanel.DocumentsPageSize, first.Count(c => c.StartsWith("adm:del:", StringComparison.Ordinal)));
+            Assert.Contains("adm:docs:1", first);
+            Assert.DoesNotContain(first, c => c.StartsWith("adm:docs:-", StringComparison.Ordinal));
+            Assert.Contains("doc01.md", sender.Messages[0].Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("doc11.md", sender.Messages[0].Text, StringComparison.Ordinal);
+
+            var last = Callbacks(sender.Markups[1]);
+            Assert.Contains("страница 3 из 3", sender.Messages[1].Text, StringComparison.Ordinal);
+            Assert.Equal(3, last.Count(c => c.StartsWith("adm:del:", StringComparison.Ordinal)));
+            Assert.Contains("adm:docs:1", last);
+            Assert.Contains("23. doc23.md", sender.Messages[1].Text, StringComparison.Ordinal);
+            Assert.Contains("страница 3 из 3", sender.Messages[2].Text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Empty_knowledge_base_message_has_an_upload_hint_for_admins_only()
+    {
+        var sender = new RecordingSender();
+        var answers = new StubAnswers(_ => Task.FromResult(new AnswerResult(AnswerTexts.KnowledgeBaseEmpty, AnswerKind.KnowledgeBaseEmpty)));
+        using var processor = Create(answers, sender);
+
+        await processor.ProcessAsync(new IncomingMessage(1, 2, "Сколько стоит обучение?"), TestContext.Current.CancellationToken);
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "Сколько стоит обучение?"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerTexts.KnowledgeBaseEmpty, sender.Messages[0].Text);
+        Assert.StartsWith(AnswerTexts.KnowledgeBaseEmpty, sender.Messages[1].Text, StringComparison.Ordinal);
+        Assert.Contains(AdminPanel.EmptyKnowledgeBaseHint, sender.Messages[1].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Admin_upload_with_wrong_type_is_rejected_before_download()
     {
         var sender = new RecordingSender();
         using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
 
-        await processor.ProcessAsync(new IncomingMessage(1, AdminId, null, new IncomingDocument("f", "notes.txt", 10)), TestContext.Current.CancellationToken);
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, null, new IncomingDocument("f", "program.exe", 10)), TestContext.Current.CancellationToken);
 
-        Assert.StartsWith("⛔ Поддерживаются только", sender.Messages[^1].Text, StringComparison.Ordinal);
+        Assert.StartsWith("⛔ Поддерживаются файлы .md", sender.Messages[^1].Text, StringComparison.Ordinal);
     }
 
     [Theory]

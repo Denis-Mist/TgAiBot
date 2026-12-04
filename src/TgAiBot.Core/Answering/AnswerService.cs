@@ -56,6 +56,11 @@ public sealed partial class AnswerService(
             return new AnswerResult(AnswerTexts.NotReady, AnswerKind.NotReady);
         }
 
+        if (knowledgeBase.Current.Chunks.Count == 0)
+        {
+            return new AnswerResult(AnswerTexts.KnowledgeBaseEmpty, AnswerKind.KnowledgeBaseEmpty);
+        }
+
         await state.RecordQuestionAsync(cancellationToken).ConfigureAwait(false);
         var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
         var full = mode == AnswerMode.Full ? FullContext() : null;

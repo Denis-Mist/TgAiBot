@@ -80,16 +80,17 @@ public sealed partial class AdminPanel(
                         [InlineKeyboardButton.WithCallbackData("⬅️ Меню", "adm:menu")],
                     ]));
             case "docs":
-                return Documents();
+                return Documents(parts.Length > 2 && int.TryParse(parts[2], CultureInfo.InvariantCulture, out var page) ? page : 0);
             case "del" when parts.Length > 2:
                 return ConfirmDelete(parts[2]);
             case "delok" when parts.Length > 2:
                 return await DeleteAsync(parts[2], cancellationToken).ConfigureAwait(false);
             case "upload":
                 return new PanelReply(
-                    "📤 Чтобы добавить документ, просто отправьте мне файл .docx, .pptx или .pdf (до " +
-                    $"{MaxUploadMb} МБ) как документ. Я проверю его, добавлю в базу знаний и переиндексирую.\n" +
-                    "Файл с тем же именем заменит существующий.", Back());
+                    "📤 Чтобы добавить документы, просто отправьте мне файлы как документы (до " +
+                    $"{MaxUploadMb} МБ каждый). Основной формат — Markdown (.md), также принимаются .txt, .docx, .pptx и .pdf.\n" +
+                    "Можно отправить сразу несколько файлов подряд — каждый я проверю, добавлю в базу знаний и подтвержу отдельным сообщением.\n" +
+                    "Файл с тем же именем заменит существующий. Формат Markdown описан в README (раздел «База знаний в Markdown»).", Back());
             case "reindex":
                 var build = await library.ReindexAsync(cancellationToken).ConfigureAwait(false);
                 return new PanelReply($"🔄 Переиндексация завершена: документов {build.DocumentCount}, фрагментов {build.ChunkCount}.", Back());
@@ -109,6 +110,10 @@ public sealed partial class AdminPanel(
         {
             builder.Append("Фрагментов в базе: ").Append(knowledgeBase.Current.Chunks.Count)
                 .Append(" (версия ").Append(knowledgeBase.Current.Version).AppendLine(")");
+            if (knowledgeBase.Current.Chunks.Count == 0)
+            {
+                builder.AppendLine(EmptyKnowledgeBaseHint);
+            }
         }
         else
         {
@@ -167,19 +172,62 @@ public sealed partial class AdminPanel(
                $"(по ценам из настроек: {prices.InputPricePer1KTokensRub} ₽ / 1000 входных и {prices.OutputPricePer1KTokensRub} ₽ / 1000 выходных токенов; точная сумма — в биллинге Yandex Cloud)";
     }
 
-    private PanelReply Documents()
+    /// <summary>Documents per page of the admin document list.</summary>
+    internal const int DocumentsPageSize = 10;
+
+    internal const string EmptyKnowledgeBaseHint =
+        "💡 База знаний пуста. Загрузите документы: отправьте мне файлы (.md — основной формат; также .txt, .docx, .pptx, .pdf) " +
+        "прямо в этот чат или через ⚙️ Админка → 📤 Загрузить. Можно несколько файлов подряд.";
+
+    private PanelReply Documents(int page)
     {
         var documents = library.List();
-        var builder = new StringBuilder("📚 Документы базы знаний:\n\n");
+        if (documents.Count == 0)
+        {
+            return new PanelReply("📚 Документов пока нет.\n\n" + EmptyKnowledgeBaseHint, Back());
+        }
+
+        var pages = (documents.Count + DocumentsPageSize - 1) / DocumentsPageSize;
+        page = Math.Clamp(page, 0, pages - 1);
+        var builder = new StringBuilder($"📚 Документы базы знаний ({documents.Count})");
+        if (pages > 1)
+        {
+            builder.Append(", страница ").Append(page + 1).Append(" из ").Append(pages);
+        }
+
+        builder.AppendLine(":").AppendLine();
         var buttons = new List<InlineKeyboardButton[]>();
-        for (var i = 0; i < documents.Count; i++)
+        for (var i = page * DocumentsPageSize; i < Math.Min(documents.Count, (page + 1) * DocumentsPageSize); i++)
         {
             var d = documents[i];
-            builder.Append(i + 1).Append(". ").Append(d.FileName).Append(" — ").Append((d.SizeBytes / 1024.0).ToString("F0", CultureInfo.InvariantCulture)).AppendLine(" КБ");
+            builder.Append(i + 1).Append(". ").Append(d.FileName).Append(" — ")
+                .Append(Math.Max(1, d.SizeBytes / 1024.0).ToString("F0", CultureInfo.InvariantCulture)).Append(" КБ");
+            if (d.IsReplaced)
+            {
+                builder.Append(" (не индексируется: заменён Markdown-файлом)");
+            }
+
+            builder.AppendLine();
             buttons.Add([InlineKeyboardButton.WithCallbackData("🗑 " + Menus.Shorten(d.FileName, 40), "adm:del:" + FileToken(d.FileName))]);
         }
 
-        builder.AppendLine().Append("Чтобы добавить документ, отправьте файл .docx, .pptx или .pdf.");
+        if (pages > 1)
+        {
+            var navigation = new List<InlineKeyboardButton>();
+            if (page > 0)
+            {
+                navigation.Add(InlineKeyboardButton.WithCallbackData("◀️ Назад", $"adm:docs:{page - 1}"));
+            }
+
+            if (page < pages - 1)
+            {
+                navigation.Add(InlineKeyboardButton.WithCallbackData("Вперёд ▶️", $"adm:docs:{page + 1}"));
+            }
+
+            buttons.Add([.. navigation]);
+        }
+
+        builder.AppendLine().Append("Чтобы добавить документы, отправьте файлы (.md — основной формат; также .txt, .docx, .pptx, .pdf).");
         buttons.Add([InlineKeyboardButton.WithCallbackData("⬅️ Меню", "adm:menu")]);
         return new PanelReply(builder.ToString(), new InlineKeyboardMarkup(buttons));
     }
@@ -234,8 +282,11 @@ public sealed partial class AdminPanel(
         {
             var result = await library.AddAsync(fileName!, buffer, cancellationToken).ConfigureAwait(false);
             var warnings = result.Warnings.Count > 0 ? $"\nПредупреждения: {string.Join("; ", result.Warnings.Take(3))}" : string.Empty;
+            var replacedNote = result.Build.Replaced.Count > 0
+                ? $"\nНе индексируются (заменены Markdown-файлами): {string.Join(", ", result.Build.Replaced)}."
+                : string.Empty;
             return $"✅ «{result.FileName}» {(result.Replaced ? "заменён" : "добавлен")}. Найдено текстовых блоков: {result.TextBlocks}.\n" +
-                   $"База переиндексирована: документов {result.Build.DocumentCount}, фрагментов {result.Build.ChunkCount}.{warnings}";
+                   $"База обновлена: документов {result.Build.DocumentCount}, фрагментов {result.Build.ChunkCount}.{replacedNote}{warnings}";
         }
         catch (DocumentRejectedException ex)
         {

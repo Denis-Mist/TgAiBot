@@ -17,7 +17,7 @@ namespace TgAiBot.Core.Documents;
 public sealed class PptxExtractor(IOptions<KnowledgeBaseOptions> options, ILogger<PptxExtractor> logger)
     : IDocumentExtractor
 {
-    private const string CompetitorPrefix = "Конкурент (другой вуз, не ГУУ)";
+    public const string CompetitorPrefix = "Конкурент (другой вуз, не ГУУ)";
     private const int MaxCaptionLength = 60;
     private const long MaxCaptionGap = 1_500_000; // EMU, about 4 cm
 

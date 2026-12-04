@@ -113,7 +113,9 @@ public sealed class Retriever(
                 var numberScore = query.Numbers.Count == 0
                     ? 0
                     : (double)query.Numbers.Count(c.Numbers.Contains) / query.Numbers.Count;
-                var score = coverage + (0.3 * specificity / keyConcepts.Count) + (0.1 * textScore) + (0.2 * numberScore);
+                // Markdown is the primary, hand-edited format: on equal evidence its fragments win.
+                var markdownBonus = c.Chunk.FileType == DocumentType.Markdown ? MarkdownPriorityBonus : 0;
+                var score = coverage + (0.3 * specificity / keyConcepts.Count) + (0.1 * textScore) + (0.2 * numberScore) + markdownBonus;
                 return new ScoredChunk(c.Chunk, coverage, score);
             })
             .Where(s => s.Coverage > 0)
@@ -149,6 +151,8 @@ public sealed class Retriever(
     }
 
     /// <summary>FTS5 expression: concepts joined by OR, each term as a phrase of (prefix) stems.</summary>
+    internal const double MarkdownPriorityBonus = 0.05;
+
     internal static string BuildMatchExpression(QueryAnalysis query)
     {
         var terms = query.Concepts

@@ -29,6 +29,7 @@ public sealed class KnowledgeBaseFixture : IAsyncLifetime
         Store = new SqliteKnowledgeStore(options, NullLogger<SqliteKnowledgeStore>.Instance);
         IDocumentExtractor[] extractors =
         [
+            new MarkdownExtractor(NullLogger<MarkdownExtractor>.Instance),
             new PptxExtractor(options, NullLogger<PptxExtractor>.Instance),
             new DocxExtractor(NullLogger<DocxExtractor>.Instance),
         ];

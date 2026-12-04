@@ -5,6 +5,7 @@ public enum DocumentType
     Pptx,
     Docx,
     Pdf,
+    Markdown,
 }
 
 public enum ContentKind
@@ -72,4 +73,10 @@ public sealed record KnowledgeChunk(
     ContentKind Kind,
     ContentEntity Entity,
     string? EntityName,
-    int Ordinal);
+    int Ordinal,
+    string? FileName = null,
+    DocumentType? FileType = null)
+{
+    /// <summary>The indexed file the fragment comes from (an .md file may cite another original document).</summary>
+    public string SourceFile => FileName ?? Location.DocumentName;
+}

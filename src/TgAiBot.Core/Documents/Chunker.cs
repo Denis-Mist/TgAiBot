@@ -31,7 +31,7 @@ public sealed partial class Chunker(IOptions<KnowledgeBaseOptions> options)
                     ordinal++;
                     result.Add(new KnowledgeChunk(
                         id, group.Location, WithTitle(group.Location.SectionTitle, piece), group.Kind, group.Entity,
-                        group.EntityName, ordinal));
+                        group.EntityName, ordinal, document.FileName, document.DocumentType));
                 }
             }
         }

@@ -268,7 +268,10 @@ public sealed partial class MessageProcessor : IDisposable
             }
 
             LogAnswered(_logger, message.UserId, answer.Kind, answer.FromCache);
-            await _sender.SendTextAsync(message.ChatId, answer.Text, cancellationToken).ConfigureAwait(false);
+            var reply = answer.Kind == AnswerKind.KnowledgeBaseEmpty && _admin.IsAdmin(message.UserId)
+                ? answer.Text + "\n\n" + AdminPanel.EmptyKnowledgeBaseHint
+                : answer.Text;
+            await _sender.SendTextAsync(message.ChatId, reply, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

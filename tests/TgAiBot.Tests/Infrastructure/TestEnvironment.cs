@@ -11,7 +11,7 @@ internal static class TestEnvironment
     public const string PresentationName = "Презентации_ОП_для раздатки.pptx";
     public const string BookletName = "Менеджмент_организации_буклет2027.docx";
 
-    public static string SourceDirectory => Path.Combine(AppContext.BaseDirectory, "knowledge", "source");
+    public static string SourceDirectory => Path.Combine(AppContext.BaseDirectory, "knowledge", "samples");
 
     public static string SynonymsPath => Path.Combine(AppContext.BaseDirectory, "knowledge", "synonyms.json");
 
@@ -25,7 +25,6 @@ internal static class TestEnvironment
         SynonymsPath = SynonymsPath,
         DatabasePath = Path.Combine(Path.GetTempPath(), $"tgaibot-test-{Guid.NewGuid():N}.db"),
         StateDatabasePath = Path.Combine(Path.GetTempPath(), $"tgaibot-state-{Guid.NewGuid():N}.db"),
-        SeedDirectory = null,
         IncludeSpeakerNotes = includeNotes,
     };
 

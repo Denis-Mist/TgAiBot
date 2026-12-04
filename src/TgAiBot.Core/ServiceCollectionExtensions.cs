@@ -40,6 +40,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<BotStateStore>();
         services.AddSingleton<IBotState>(sp => sp.GetRequiredService<BotStateStore>());
         services.TryAddSingleton<IAdminAlerts, NoAdminAlerts>();
+        services.AddSingleton<IDocumentExtractor, MarkdownExtractor>();
         services.AddSingleton<IDocumentExtractor, PdfExtractor>();
         services.AddSingleton<DocumentLibrary>();
         services.AddSingleton<IDocumentExtractor, PptxExtractor>();

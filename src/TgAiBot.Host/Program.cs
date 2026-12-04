@@ -14,7 +14,7 @@ using TgAiBot.Host.Telegram;
 Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateBootstrapLogger();
 try
 {
-    if (args.Length > 0 && args[0] is "index" or "ask")
+    if (args.Length > 0 && args[0] is "index" or "ask" or "export-md")
     {
         return await RunCliAsync(args);
     }
@@ -27,6 +27,7 @@ try
         .Enrich.FromLogContext());
     builder.Services.AddTgAiBot(builder.Configuration);
     builder.Services.AddHostedService<KnowledgeBaseInitializer>();
+    builder.Services.AddHostedService<DocumentWatcherService>();
     builder.Services.AddHostedService<TelegramPollingService>();
     builder.Services.AddHostedService<BalanceMonitorService>();
 
@@ -61,6 +62,11 @@ static async Task<int> RunCliAsync(string[] args)
         .ReadFrom.Services(services));
     builder.Services.AddTgAiBotCore(builder.Configuration);
     using var host = builder.Build();
+    if (args[0] == "export-md")
+    {
+        return await ExportMarkdownAsync(host.Services, args);
+    }
+
     var provider = host.Services.GetRequiredService<KnowledgeBaseProvider>();
     var force = args.Contains("--force");
     var build = await provider.InitializeAsync(force, CancellationToken.None);
@@ -74,5 +80,37 @@ static async Task<int> RunCliAsync(string[] args)
     var answer = await host.Services.GetRequiredService<IAnswerService>().AnswerAsync(question, CancellationToken.None);
     Console.WriteLine($"[{answer.Kind}]");
     Console.WriteLine(answer.Text);
+    return 0;
+}
+
+// export-md <outDir> [files…]: converts DOCX/PPTX/PDF into Markdown templates (default: knowledge/samples/*).
+static async Task<int> ExportMarkdownAsync(IServiceProvider services, string[] args)
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: export-md <outDir> [files…]");
+        return 2;
+    }
+
+    var outDir = Path.GetFullPath(args[1]);
+    var files = args.Length > 2
+        ? args.Skip(2).ToList()
+        : [.. Directory.EnumerateFiles(TgAiBot.Core.Configuration.PathResolver.Resolve("knowledge/samples")).Order(StringComparer.Ordinal)];
+    var extractors = services.GetServices<TgAiBot.Core.Documents.IDocumentExtractor>().ToList();
+    Directory.CreateDirectory(outDir);
+    foreach (var file in files)
+    {
+        var extractor = extractors.FirstOrDefault(e => e.CanHandle(file));
+        if (extractor is null || TgAiBot.Core.Documents.MarkdownExtractor.Extensions.Contains(Path.GetExtension(file).ToLowerInvariant()))
+        {
+            continue;
+        }
+
+        var document = await extractor.ExtractAsync(file, CancellationToken.None);
+        var target = Path.Combine(outDir, Path.GetFileNameWithoutExtension(file) + ".md");
+        await File.WriteAllTextAsync(target, TgAiBot.Core.Documents.MarkdownExporter.Export(document));
+        Console.WriteLine($"{Path.GetFileName(file)} -> {target} ({document.Units.Count} blocks)");
+    }
+
     return 0;
 }

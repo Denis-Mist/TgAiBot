@@ -8,14 +8,13 @@ public sealed class KnowledgeBaseOptions
     public const string SectionName = "KnowledgeBase";
 
     /// <summary>
-    /// Working folder with the source .pptx/.docx/.pdf files (admins upload and delete documents here).
+    /// The documents folder (.md is the primary format; .docx/.pptx/.pdf/.txt are supported). Empty on a fresh install:
+    /// administrators upload files through the Telegram admin panel. Watched for changes.
     /// Relative paths are resolved against the application folder.
     /// </summary>
     [Required]
     public string SourceDirectory { get; set; } = "data/documents";
 
-    /// <summary>Documents shipped with the application; copied into <see cref="SourceDirectory"/> when it does not exist yet.</summary>
-    public string? SeedDirectory { get; set; } = "knowledge/source";
 
     /// <summary>SQLite file with bot settings (answer mode), statistics and alert state.</summary>
     [Required]
@@ -39,4 +38,11 @@ public sealed class KnowledgeBaseOptions
     /// <summary>Maximum size of one fragment in characters.</summary>
     [Range(200, 20000)]
     public int MaxChunkChars { get; set; } = 1500;
+
+    /// <summary>Reindex automatically when files in the documents folder change.</summary>
+    public bool WatchForChanges { get; set; } = true;
+
+    /// <summary>Quiet period after the last file change before reindexing (debounce).</summary>
+    [Range(100, 600000)]
+    public int WatchDebounceMilliseconds { get; set; } = 2000;
 }

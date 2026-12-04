@@ -5,7 +5,7 @@ using TgAiBot.Core.Documents;
 
 namespace TgAiBot.Core.KnowledgeBase;
 
-public sealed record StoredDocument(string FileName, long SizeBytes, DateTimeOffset ModifiedAt);
+public sealed record StoredDocument(string FileName, long SizeBytes, DateTimeOffset ModifiedAt, bool IsReplaced = false);
 
 public sealed record DocumentUploadResult(string FileName, bool Replaced, int TextBlocks, KnowledgeBuildResult Build, IReadOnlyList<string> Warnings);
 
@@ -37,12 +37,12 @@ public sealed partial class DocumentLibrary(
     IOptions<KnowledgeBaseOptions> options,
     ILogger<DocumentLibrary> logger) : IDisposable
 {
-    public static readonly IReadOnlyList<string> AllowedExtensions = [".docx", ".pptx", ".pdf"];
+    public static readonly IReadOnlyList<string> AllowedExtensions = [".md", ".markdown", ".txt", ".docx", ".pptx", ".pdf"];
 
     private readonly IReadOnlyList<IDocumentExtractor> _extractors = [.. extractors];
     private readonly SemaphoreSlim _lock = new(1, 1);
 
-    private string Folder => PathResolver.Resolve(options.Value.SourceDirectory);
+    public string Folder => PathResolver.Resolve(options.Value.SourceDirectory);
 
     public IReadOnlyList<StoredDocument> List()
     {
@@ -51,11 +51,14 @@ public sealed partial class DocumentLibrary(
             return [];
         }
 
-        return [.. Directory.EnumerateFiles(Folder)
-            .Where(f => IsAllowed(f) && !Path.GetFileName(f).StartsWith("~$", StringComparison.Ordinal))
+        var files = Directory.EnumerateFiles(Folder)
+            .Where(f => IsAllowed(f) && !Path.GetFileName(f).StartsWith("~$", StringComparison.Ordinal) && !Path.GetFileName(f).StartsWith('.'))
+            .ToList();
+        var replaced = MarkdownFrontMatter.ReplacedBy(files);
+        return [.. files
             .Select(f => new FileInfo(f))
             .OrderBy(f => f.Name, StringComparer.Ordinal)
-            .Select(f => new StoredDocument(f.Name, f.Length, f.LastWriteTimeUtc))];
+            .Select(f => new StoredDocument(f.Name, f.Length, f.LastWriteTimeUtc, replaced.Contains(f.Name)))];
     }
 
     public static bool IsAllowed(string fileName) =>
@@ -66,7 +69,7 @@ public sealed partial class DocumentLibrary(
     {
         if (string.IsNullOrWhiteSpace(fileName) || !IsAllowed(fileName))
         {
-            return "Поддерживаются только файлы .docx, .pptx и .pdf.";
+            return "Поддерживаются файлы .md (основной формат), .txt, .docx, .pptx и .pdf.";
         }
 
         if (sizeBytes is { } size && size > options.Value.MaxUploadBytes)
@@ -115,7 +118,7 @@ public sealed partial class DocumentLibrary(
             var target = Path.Combine(Folder, safeName);
             var replaced = File.Exists(target);
             File.Move(temp, target, overwrite: true);
-            var build = await provider.InitializeAsync(forceRebuild: true, cancellationToken).ConfigureAwait(false);
+            var build = await provider.InitializeAsync(forceRebuild: false, cancellationToken).ConfigureAwait(false);
             LogAdded(logger, safeName, replaced, extracted.Units.Count);
             return new DocumentUploadResult(safeName, replaced, extracted.Units.Count, build, extracted.Warnings);
         }
@@ -131,17 +134,11 @@ public sealed partial class DocumentLibrary(
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var documents = List();
-            var document = documents.FirstOrDefault(d => d.FileName == fileName)
+            var document = List().FirstOrDefault(d => d.FileName == fileName)
                 ?? throw new DocumentRejectedException("Документ не найден.");
-            if (documents.Count == 1)
-            {
-                throw new DocumentRejectedException("Нельзя удалить последний документ — боту не из чего будет отвечать.");
-            }
-
             File.Delete(Path.Combine(Folder, document.FileName));
             LogDeleted(logger, document.FileName);
-            return await provider.InitializeAsync(forceRebuild: true, cancellationToken).ConfigureAwait(false);
+            return await provider.InitializeAsync(forceRebuild: false, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -149,12 +146,13 @@ public sealed partial class DocumentLibrary(
         }
     }
 
-    public async Task<KnowledgeBuildResult> ReindexAsync(CancellationToken cancellationToken)
+    /// <summary>Full rebuild (<paramref name="force"/>) or incremental sync of changed files.</summary>
+    public async Task<KnowledgeBuildResult> ReindexAsync(CancellationToken cancellationToken, bool force = true)
     {
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await provider.InitializeAsync(forceRebuild: true, cancellationToken).ConfigureAwait(false);
+            return await provider.InitializeAsync(forceRebuild: force, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

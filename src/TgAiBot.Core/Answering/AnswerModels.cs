@@ -18,6 +18,9 @@ public enum AnswerKind
 
     /// <summary>The knowledge base is not loaded yet.</summary>
     NotReady,
+
+    /// <summary>No documents have been uploaded yet; the model is not called.</summary>
+    KnowledgeBaseEmpty,
 }
 
 public sealed record AnswerResult(string Text, AnswerKind Kind, bool FromCache = false);
@@ -43,6 +46,9 @@ public static class AnswerTexts
 
     public const string ModelPaymentProblem =
         "Сервис генерации ответов временно недоступен (администратор уже уведомлён), поэтому привожу найденные фрагменты документов без обработки:";
+
+    public const string KnowledgeBaseEmpty =
+        "📭 База знаний пока не загружена — документы ещё не добавлены. Попробуйте задать вопрос позже.";
 
     public const string NotReady = "База знаний ещё загружается. Повторите вопрос через минуту.";
 
