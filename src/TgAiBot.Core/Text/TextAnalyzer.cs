@@ -38,19 +38,21 @@ public static partial class TextAnalyzer
         string.Join(' ', Analyze(text).Select(t => t.Stem));
 
     /// <summary>
-    /// Two stems are considered the same word when equal, or when the shorter one (at least 4 letters)
-    /// is a prefix of the longer one (компенсирует неточность лёгкого стеммера: «бюджет» / «бюджетн»).
+    /// True when a stem from the text (<paramref name="candidate"/>) matches a stem we look for (<paramref name="pattern"/>):
+    /// equal, or the pattern (at least 4 letters) is a prefix of the candidate. Compensates for the light stemmer
+    /// («бюджет» finds «бюджетн»), but never the other way round, so «проходят» is not taken for «проходной».
     /// </summary>
-    public static bool StemsMatch(string a, string b)
+    public static bool StemsMatch(string candidate, string pattern)
     {
-        if (string.Equals(a, b, StringComparison.Ordinal))
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(pattern);
+        if (string.Equals(candidate, pattern, StringComparison.Ordinal))
         {
             return true;
         }
 
-        var (shorter, longer) = a.Length <= b.Length ? (a, b) : (b, a);
-        return shorter.Length >= 4 && !char.IsDigit(shorter[0]) &&
-               longer.StartsWith(shorter, StringComparison.Ordinal);
+        return pattern.Length >= 4 && !char.IsDigit(pattern[0]) &&
+               candidate.StartsWith(pattern, StringComparison.Ordinal);
     }
 
     [GeneratedRegex(@"[\p{L}\p{N}]+")]

@@ -32,16 +32,18 @@ public class TextAnalysisTests
     }
 
     [Theory]
-    [InlineData("бюджет", "бюджетн", true)]
-    [InlineData("магистр", "магистратур", true)]
+    [InlineData("бюджетн", "бюджет", true)]
+    [InlineData("бюджет", "бюджетн", false)]
+    [InlineData("магистратур", "магистр", true)]
     [InlineData("очн", "очн", true)]
-    [InlineData("уч", "учет", false)]
-    [InlineData("срок", "строк", false)]
-    [InlineData("2027", "20271", false)]
-    public void Stems_match_by_prefix_only_when_long_enough(string a, string b, bool expected)
+    [InlineData("учет", "уч", false)]
+    [InlineData("проход", "проходн", false)]
+    [InlineData("строк", "срок", false)]
+    [InlineData("20271", "2027", false)]
+    public void Text_stem_matches_pattern_by_prefix_only_when_pattern_is_long_enough(
+        string candidate, string pattern, bool expected)
     {
-        Assert.Equal(expected, TextAnalyzer.StemsMatch(a, b));
-        Assert.Equal(expected, TextAnalyzer.StemsMatch(b, a));
+        Assert.Equal(expected, TextAnalyzer.StemsMatch(candidate, pattern));
     }
 
     [Fact]
