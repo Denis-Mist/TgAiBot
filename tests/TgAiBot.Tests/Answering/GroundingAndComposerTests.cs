@@ -26,6 +26,25 @@ public class GroundingAndComposerTests
         Assert.Equal([1, 2], result.CitedNumbers);
     }
 
+    [Fact]
+    public void Canonical_no_information_without_period_gets_the_period()
+    {
+        var result = GroundingValidator.Validate(AnswerTexts.NoInformation, Fragments, "Какая столица Франции?", requireCitations: true);
+        Assert.True(result.IsValid);
+        Assert.Equal(AnswerTexts.NoInformation + ".", result.Text);
+    }
+
+    [Fact]
+    public void Short_clarifying_question_needs_no_citation_but_a_long_one_does()
+    {
+        var ok = GroundingValidator.Validate("Уточните, пожалуйста, что именно вас интересует: срок обучения, контакты или практика?", Fragments, "а сколько?", true);
+        Assert.True(ok.IsValid, ok.Reason);
+
+        var tooLong = GroundingValidator.Validate("Уточните, пожалуйста: " + new string('а', 400), Fragments, "а сколько?", true);
+        Assert.False(tooLong.IsValid);
+        Assert.Equal(GroundingValidator.NoCitationsReason, tooLong.Reason);
+    }
+
     [Theory]
     [InlineData("Обучение длится 6 лет [1].")]
     [InlineData("Стоимость 350 000 рублей [1].")]

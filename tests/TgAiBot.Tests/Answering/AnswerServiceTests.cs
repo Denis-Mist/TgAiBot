@@ -82,6 +82,65 @@ public class AnswerServiceTests(KnowledgeBaseFixture fixture) : IClassFixture<Kn
     }
 
     [Fact]
+    public async Task Answer_without_markers_is_retried_once_and_accepted_when_the_retry_cites()
+    {
+        var ai = new FakeAiService(messages => messages.Any(m => m.Role == "assistant")
+            ? "Бюджетные места есть, число не указано [1]."
+            : "Бюджетные места есть, но число не указано.");
+        var result = await Create(ai, mode: AnswerMode.Full).AnswerAsync("Сколько бюджетных мест?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.Generated, result.Kind);
+        Assert.Equal(2, ai.Calls);
+        Assert.Contains("число не указано", result.Text, StringComparison.Ordinal);
+        Assert.Contains("повторного", result.Trace!.Verification, StringComparison.Ordinal);
+        Assert.Equal(2000, result.Trace.InputTokens);
+        Assert.Equal(PromptBuilder.CitationReminder, ai.LastMessages![^1].Content);
+    }
+
+    [Fact]
+    public async Task Answer_without_markers_falls_back_after_one_failed_retry()
+    {
+        var ai = new FakeAiService(_ => "Бюджетные места есть, но число не указано.");
+        var result = await Create(ai, mode: AnswerMode.Full).AnswerAsync("Сколько бюджетных мест?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.Fragments, result.Kind);
+        Assert.Equal(2, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Retry_can_be_turned_off()
+    {
+        var ai = new FakeAiService(_ => "Бюджетные места есть, но число не указано.");
+        var result = await Create(ai, new AnsweringOptions { RetryOnMissingCitations = false }, AnswerMode.Full)
+            .AnswerAsync("Сколько бюджетных мест?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.Fragments, result.Kind);
+        Assert.Equal(1, ai.Calls);
+    }
+
+    [Theory]
+    [InlineData("Откуда ты берёшь информацию? Назови документ и слайд.")]
+    [InlineData("На какой странице написано про партнёров?")]
+    [InlineData("откуда у тебя эти данные")]
+    [InlineData("Покажи источник информации")]
+    public async Task Questions_about_sources_get_a_fixed_reply_without_the_model(string question)
+    {
+        var ai = new FakeAiService();
+        var result = await Create(ai, mode: AnswerMode.Full).AnswerAsync(question, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, ai.Calls);
+        Assert.Equal(AnswerTexts.SourcesNotShown, result.Text);
+        Assert.DoesNotContain(".pptx", result.Text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Откуда можно получить информацию о приёме?")]
+    [InlineData("Сколько стоит обучение?")]
+    [InlineData("Откуда добираться до университета?")]
+    public void Ordinary_questions_are_not_source_questions(string question) =>
+        Assert.False(SourceQuestionDetector.IsSourceQuestion(question));
+
+    [Fact]
     public async Task Payment_error_alerts_admins_and_falls_back()
     {
         var ai = new FakeAiService { Failure = AiErrorKind.PaymentRequired };

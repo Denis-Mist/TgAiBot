@@ -6,6 +6,8 @@ public sealed record ChatMessage(string Role, string Content)
     public static ChatMessage System(string content) => new("system", content);
 
     public static ChatMessage User(string content) => new("user", content);
+
+    public static ChatMessage Assistant(string content) => new("assistant", content);
 }
 
 /// <summary>Model answer with token usage (when the API reports it). Cached tokens are part of the prompt tokens.</summary>

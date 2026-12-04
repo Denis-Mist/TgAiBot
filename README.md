@@ -379,6 +379,7 @@ WantedBy=multi-user.target
 | `YandexAi:InputPricePer1KTokensRub` / `CachedInputPricePer1KTokensRub` / `OutputPricePer1KTokensRub` | 0.5 / 0.5 / 1.2 | цены Alice AI LLM для оценки расходов; для другой модели задайте её цены |
 | `YandexAi:MaxRetries` | 2 | повторы только при 429/5xx/таймаутах |
 | `Answering:RequireCitations` | true | отклонять ответы без ссылок на фрагменты |
+| `Answering:RetryOnMissingCitations` | true | если в ответе модели нет номеров фрагментов, один раз переспросить модель, а не показывать сырые фрагменты |
 | `Answering:FallbackToFragments` | true | при сбое показывать найденные фрагменты |
 | `Answering:CacheTtlMinutes` | 1440 | время жизни кэша ответов |
 | `KnowledgeBase:IncludeSpeakerNotes` | false | индексировать ли заметки докладчика |

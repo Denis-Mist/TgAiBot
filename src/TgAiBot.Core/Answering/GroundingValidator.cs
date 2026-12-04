@@ -12,6 +12,10 @@ public sealed record GroundingResult(bool IsValid, string Text, IReadOnlyList<in
 /// </summary>
 public static partial class GroundingValidator
 {
+    private const int MaxClarificationLength = 300;
+
+    public const string NoCitationsReason = "the answer cites no fragment";
+
     public static GroundingResult Validate(
         string answer, IReadOnlyList<ContextFragment> fragments, string question, bool requireCitations)
     {
@@ -62,9 +66,15 @@ public static partial class GroundingValidator
         }
 
         var isNoInformation = text.Contains(AnswerTexts.NoInformation, StringComparison.OrdinalIgnoreCase);
-        if (requireCitations && cited.Count == 0 && !isNoInformation)
+        var isClarification = text.StartsWith(AnswerTexts.ClarifyPrefix, StringComparison.OrdinalIgnoreCase) && text.Length <= MaxClarificationLength;
+        if (requireCitations && cited.Count == 0 && !isNoInformation && !isClarification)
         {
-            return new GroundingResult(false, text, cited, "the answer cites no fragment");
+            return new GroundingResult(false, text, cited, NoCitationsReason);
+        }
+
+        if (string.Equals(text, AnswerTexts.NoInformation, StringComparison.OrdinalIgnoreCase))
+        {
+            text = AnswerTexts.NoInformation + ".";
         }
 
         return new GroundingResult(true, text, cited, null);

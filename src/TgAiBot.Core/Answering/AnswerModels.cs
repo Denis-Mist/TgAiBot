@@ -104,6 +104,13 @@ public static class AnswerTexts
     /// <summary>The canonical reply when the documents contain nothing on the question.</summary>
     public const string NoInformation = "В предоставленных документах нет информации по этому вопросу";
 
+    /// <summary>Reply to «where does this information come from?»: users must not see references to documents.</summary>
+    public const string SourcesNotShown =
+        "Я отвечаю на основе официальных материалов образовательной программы «Менеджмент организации». Ссылки на конкретные документы, слайды и страницы я не привожу — задайте вопрос о программе, и я отвечу по её материалам.";
+
+    /// <summary>Start of a short clarifying question for a vague message («а сколько?»); needs no citation.</summary>
+    public const string ClarifyPrefix = "Уточните, пожалуйста";
+
     public const string NotConfigured =
         "Языковая модель пока не подключена, поэтому привожу найденные фрагменты документов без обработки:";
 

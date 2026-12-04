@@ -13,6 +13,12 @@ public sealed class AnsweringOptions
     /// <summary>An answer of the model that cites no fragment is treated as unconfirmed.</summary>
     public bool RequireCitations { get; set; } = true;
 
+    /// <summary>
+    /// When the model answer is rejected only because it has no fragment markers [n], ask the model once more to add them
+    /// (instead of showing raw fragments). Costs one more model call in those rare cases.
+    /// </summary>
+    public bool RetryOnMissingCitations { get; set; } = true;
+
     /// <summary>When the model is unavailable or its answer fails verification, show the found fragments verbatim.</summary>
     public bool FallbackToFragments { get; set; } = true;
 

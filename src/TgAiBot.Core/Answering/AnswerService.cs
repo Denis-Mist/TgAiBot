@@ -73,6 +73,14 @@ public sealed partial class AnswerService(
             Model = ai.IsConfigured ? ai.ModelId : null,
             FragmentsTotal = knowledgeBase.Current.Chunks.Count,
         };
+        if (SourceQuestionDetector.IsSourceQuestion(question))
+        {
+            trace.Route = "без модели: вопрос об источниках";
+            trace.SkipReason = "вопрос об источниках";
+            trace.Elapsed = Stopwatch.GetElapsedTime(started);
+            return new AnswerResult(AnswerTexts.SourcesNotShown, AnswerKind.Generated) { Trace = trace };
+        }
+
         var full = mode == AnswerMode.Full ? FullContext() : null;
         if (mode == AnswerMode.Full && full is null)
         {
@@ -103,13 +111,24 @@ public sealed partial class AnswerService(
             return cached;
         }
 
-        var completion = await CallModelAsync(PromptBuilder.BuildFull(question, full.Prompt), trace, cancellationToken).ConfigureAwait(false);
+        var messages = PromptBuilder.BuildFull(question, full.Prompt);
+        var completion = await CallModelAsync(messages, trace, cancellationToken).ConfigureAwait(false);
         if (completion.Error is { } error)
         {
             return FallbackAfterSearch(parts, HeaderFor(error), trace);
         }
 
         var grounding = GroundingValidator.Validate(completion.Text!, full.Fragments, question, _answering.RequireCitations);
+        if (!grounding.IsValid && IsMissingCitations(grounding))
+        {
+            (grounding, var retryError) = await RetryForCitationsAsync(messages, completion.Text!, full.Fragments, question, trace, cancellationToken)
+                .ConfigureAwait(false);
+            if (retryError is { } failed)
+            {
+                return FallbackAfterSearch(parts, HeaderFor(failed), trace);
+            }
+        }
+
         if (!grounding.IsValid)
         {
             LogRejected(logger, grounding.Reason ?? "unknown");
@@ -158,13 +177,24 @@ public sealed partial class AnswerService(
             return cached;
         }
 
-        var completion = await CallModelAsync(PromptBuilder.Build(question, parts, fragments), trace, cancellationToken).ConfigureAwait(false);
+        var messages = PromptBuilder.Build(question, parts, fragments);
+        var completion = await CallModelAsync(messages, trace, cancellationToken).ConfigureAwait(false);
         if (completion.Error is { } error)
         {
             return Fallback(HeaderFor(error), fragments, missingParts);
         }
 
         var grounding = GroundingValidator.Validate(completion.Text!, fragments, question, _answering.RequireCitations);
+        if (!grounding.IsValid && IsMissingCitations(grounding))
+        {
+            (grounding, var retryError) = await RetryForCitationsAsync(messages, completion.Text!, fragments, question, trace, cancellationToken)
+                .ConfigureAwait(false);
+            if (retryError is { } failed)
+            {
+                return Fallback(HeaderFor(failed), fragments, missingParts);
+            }
+        }
+
         if (!grounding.IsValid)
         {
             LogRejected(logger, grounding.Reason ?? "unknown");
@@ -190,7 +220,11 @@ public sealed partial class AnswerService(
 
     private static void MarkVerified(AnswerTrace trace, GroundingResult grounding, IReadOnlyList<ContextFragment> fragments)
     {
-        trace.Verification = "пройдена";
+        if (!trace.Verification.StartsWith("пройдена", StringComparison.Ordinal))
+        {
+            trace.Verification = "пройдена";
+        }
+
         var byNumber = fragments.ToDictionary(f => f.Number);
         trace.CitedSources = [.. grounding.CitedNumbers.Where(byNumber.ContainsKey)
             .Select(n => byNumber[n].Chunk.Location.ToDisplayString()).Distinct()];
@@ -249,11 +283,11 @@ public sealed partial class AnswerService(
             var completion = await ai.CompleteAsync(messages, cancellationToken).ConfigureAwait(false);
             var cost = aiOptions.Value.EstimateCostRub(completion.PromptTokens, completion.CompletionTokens, completion.CachedTokens);
             trace.ModelElapsed = Stopwatch.GetElapsedTime(started);
-            trace.InputTokens = completion.PromptTokens;
-            trace.CachedTokens = completion.CachedTokens;
-            trace.OutputTokens = completion.CompletionTokens;
-            trace.ReasoningTokens = completion.ReasoningTokens;
-            trace.CostRub = cost;
+            trace.InputTokens = Add(trace.InputTokens, completion.PromptTokens);
+            trace.CachedTokens = Add(trace.CachedTokens, completion.CachedTokens);
+            trace.OutputTokens = Add(trace.OutputTokens, completion.CompletionTokens);
+            trace.ReasoningTokens = Add(trace.ReasoningTokens, completion.ReasoningTokens);
+            trace.CostRub += cost;
             await state.RecordAiCallAsync(completion.PromptTokens, completion.CompletionTokens, cost, failed: false, cancellationToken)
                 .ConfigureAwait(false);
             return (completion.Text, null);
@@ -277,6 +311,40 @@ public sealed partial class AnswerService(
             return (null, ex.Kind);
         }
     }
+
+    private bool IsMissingCitations(GroundingResult grounding) =>
+        _answering.RetryOnMissingCitations && grounding.Reason == GroundingValidator.NoCitationsReason;
+
+    /// <summary>
+    /// The answer had no fragment markers [n] (often a correct «the number is not stated» remark). Ask the model once to
+    /// repeat it with markers; the repeated answer goes through the same verification.
+    /// </summary>
+    private async Task<(GroundingResult Grounding, AiErrorKind? Error)> RetryForCitationsAsync(
+        IReadOnlyList<ChatMessage> messages, string previous, IReadOnlyList<ContextFragment> fragments, string question,
+        AnswerTrace trace, CancellationToken cancellationToken)
+    {
+        LogRetryForCitations(logger);
+        var retryMessages = new List<ChatMessage>(messages)
+        {
+            ChatMessage.Assistant(previous),
+            ChatMessage.User(PromptBuilder.CitationReminder),
+        };
+        var retry = await CallModelAsync(retryMessages, trace, cancellationToken).ConfigureAwait(false);
+        if (retry.Error is { } error)
+        {
+            return (new GroundingResult(false, string.Empty, [], "retry failed"), error);
+        }
+
+        var grounding = GroundingValidator.Validate(retry.Text!, fragments, question, _answering.RequireCitations);
+        if (grounding.IsValid)
+        {
+            trace.Verification = "пройдена после повторного запроса";
+        }
+
+        return (grounding, null);
+    }
+
+    private static int? Add(int? total, int? value) => value is null ? total : (total ?? 0) + value;
 
     private static string HeaderFor(AiErrorKind error) => error switch
     {
@@ -355,6 +423,9 @@ public sealed partial class AnswerService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Retrieval: {Parts} part(s), {Relevant} relevant, best coverage {Coverage:F2}")]
     private static partial void LogRetrieval(ILogger logger, int parts, int relevant, double coverage);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Model answer had no fragment markers; asking once more")]
+    private static partial void LogRetryForCitations(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Language model call failed ({Kind}): {Reason}")]
     private static partial void LogModelFailed(ILogger logger, AiErrorKind kind, string reason);
