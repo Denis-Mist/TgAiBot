@@ -323,5 +323,12 @@
     "question": "Можно ли учиться вечером?",
     "expect": "relevant",
     "mustContainText": "очно-заочн"
+  },
+  {
+    "id": 46,
+    "category": "сленг",
+    "question": "Можно ли поступить на бюджетку?",
+    "expect": "relevant",
+    "mustCite": "docx:1"
   }
 ]
