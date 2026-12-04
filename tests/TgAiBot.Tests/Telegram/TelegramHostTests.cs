@@ -1,29 +1,52 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Telegram.Bot.Types.ReplyMarkups;
 using TgAiBot.Core.Answering;
+using TgAiBot.Core.Billing;
+using TgAiBot.Core.Configuration;
+using TgAiBot.Core.Documents;
+using TgAiBot.Core.KnowledgeBase;
+using TgAiBot.Core.State;
+using TgAiBot.Tests.Infrastructure;
 using TgAiBot.Host.Configuration;
 using TgAiBot.Host.Infrastructure;
 using TgAiBot.Host.Telegram;
 
 namespace TgAiBot.Tests.Telegram;
 
-public class TelegramHostTests
+public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<KnowledgeBaseFixture>
 {
-    private sealed class RecordingSender : ITelegramSender
+    internal const long AdminId = 777;
+
+    internal sealed class RecordingSender : ITelegramSender
     {
         public List<(long ChatId, string Text)> Messages { get; } = [];
 
+        public List<ReplyMarkup?> Markups { get; } = [];
+
+        public List<string?> CallbackAnswers { get; } = [];
+
         public int Typing { get; private set; }
 
-        public Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken)
+        public Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
         {
             lock (Messages)
             {
                 Messages.Add((chatId, text));
+                Markups.Add(markup);
             }
 
             return Task.CompletedTask;
         }
+
+        public Task AnswerCallbackAsync(string callbackId, string? text, CancellationToken cancellationToken)
+        {
+            CallbackAnswers.Add(text);
+            return Task.CompletedTask;
+        }
+
+        public Task DownloadFileAsync(string fileId, Stream destination, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("download is not expected");
 
         public Task SendTypingAsync(long chatId, CancellationToken cancellationToken)
         {
@@ -43,14 +66,117 @@ public class TelegramHostTests
         }
     }
 
-    private static MessageProcessor Create(IAnswerService answers, ITelegramSender sender, int perMinute = 6) =>
-        new(answers, sender, Options.Create(new TelegramOptions { UserRequestsPerMinute = perMinute }), NullLogger<MessageProcessor>.Instance);
+    internal BotStateStore State { get; } = new(Options.Create(TestEnvironment.KnowledgeBaseOptions()), TimeProvider.System);
+
+    private MessageProcessor Create(IAnswerService answers, ITelegramSender sender, int perMinute = 6)
+    {
+        var telegram = Options.Create(new TelegramOptions { UserRequestsPerMinute = perMinute, AdminIds = $"{AdminId}, 12345" });
+        var kbOptions = Options.Create(fixture.KnowledgeOptions);
+        var library = new DocumentLibrary(fixture.Provider, [new DocxExtractor(NullLogger<DocxExtractor>.Instance)], kbOptions, NullLogger<DocumentLibrary>.Instance);
+        var panel = new AdminPanel(telegram, Options.Create(new BillingOptions()), Options.Create(new YandexAiOptions()), fixture.Provider,
+            library, State, new FakeAiService(configured: false), new StubBilling(), NullLogger<AdminPanel>.Instance);
+        return new(answers, sender, panel, telegram, NullLogger<MessageProcessor>.Instance);
+    }
+
+    private sealed class StubBilling : IBillingClient
+    {
+        public bool IsConfigured => false;
+
+        public Task<BillingBalance> GetBalanceAsync(CancellationToken cancellationToken) => throw new BillingException("not configured");
+    }
+
+    [Fact]
+    public async Task Start_shows_the_main_keyboard_with_admin_button_only_for_admins()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+
+        await processor.ProcessAsync(new IncomingMessage(1, 2, "/start"), TestContext.Current.CancellationToken);
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "/start"), TestContext.Current.CancellationToken);
+
+        var user = Assert.IsType<ReplyKeyboardMarkup>(sender.Markups[0]);
+        var admin = Assert.IsType<ReplyKeyboardMarkup>(sender.Markups[1]);
+        Assert.DoesNotContain(user.Keyboard.SelectMany(r => r), b => b.Text == Menus.AdminButton);
+        Assert.Contains(admin.Keyboard.SelectMany(r => r), b => b.Text == Menus.AdminButton);
+    }
+
+    [Fact]
+    public async Task Menu_buttons_work()
+    {
+        var sender = new RecordingSender();
+        var answers = new StubAnswers(q => Task.FromResult(new AnswerResult("ответ: " + q, AnswerKind.Generated)));
+        using var processor = Create(answers, sender);
+
+        await processor.ProcessAsync(new IncomingMessage(1, 2, Menus.AskButton), TestContext.Current.CancellationToken);
+        await processor.ProcessAsync(new IncomingMessage(1, 2, Menus.FaqButton), TestContext.Current.CancellationToken);
+        await processor.ProcessAsync(new IncomingMessage(1, 2, Menus.AboutButton), TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c1", 1, 2, "faq:0"), TestContext.Current.CancellationToken);
+        await processor.ProcessAsync(new IncomingMessage(1, 2, "/myid"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(MessageProcessor.AskText, sender.Messages[0].Text);
+        Assert.Equal(MessageProcessor.FaqText, sender.Messages[1].Text);
+        Assert.IsType<InlineKeyboardMarkup>(sender.Markups[1]);
+        Assert.Equal("ответ: " + Menus.AboutQuestion, sender.Messages[2].Text);
+        Assert.Equal("❓ " + TelegramOptions.DefaultFaqQuestions[0], sender.Messages[3].Text);
+        Assert.Equal("ответ: " + TelegramOptions.DefaultFaqQuestions[0], sender.Messages[4].Text);
+        Assert.Equal("Ваш Telegram ID: 2", sender.Messages[5].Text);
+    }
+
+    [Fact]
+    public async Task Admin_panel_is_only_for_admins()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+
+        await processor.ProcessAsync(new IncomingMessage(1, 2, "/admin"), TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, 2, "adm:mode:Economy"), TestContext.Current.CancellationToken);
+        await processor.ProcessAsync(new IncomingMessage(1, 2, "x", new IncomingDocument("f", "doc.docx", 10)), TestContext.Current.CancellationToken);
+
+        Assert.Equal(AdminPanel.AccessDenied, sender.Messages[0].Text);
+        Assert.Equal([AdminPanel.AccessDenied], sender.CallbackAnswers);
+        Assert.Equal(MessageProcessor.NonTextText, sender.Messages[1].Text);
+        Assert.Equal(AnswerMode.Full, await State.GetModeAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Admin_can_see_status_switch_mode_and_list_documents()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, Menus.AdminButton), TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:status"), TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:mode:Economy"), TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:docs"), TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:stats"), TestContext.Current.CancellationToken);
+
+        Assert.IsType<InlineKeyboardMarkup>(sender.Markups[0]);
+        Assert.Contains("Фрагментов в базе: " + fixture.Provider.Current.Chunks.Count, sender.Messages[1].Text, StringComparison.Ordinal);
+        Assert.Contains("Модель: не подключена", sender.Messages[1].Text, StringComparison.Ordinal);
+        Assert.Contains("проверка не настроена", sender.Messages[1].Text, StringComparison.Ordinal);
+        Assert.Contains("Экономия ИИ", sender.Messages[2].Text, StringComparison.Ordinal);
+        Assert.Equal(AnswerMode.Economy, await State.GetModeAsync(TestContext.Current.CancellationToken));
+        Assert.Contains(TestEnvironment.BookletName, sender.Messages[3].Text, StringComparison.Ordinal);
+        var deleteButtons = Assert.IsType<InlineKeyboardMarkup>(sender.Markups[3]).InlineKeyboard.SelectMany(r => r).Count(b => b.CallbackData!.StartsWith("adm:del:", StringComparison.Ordinal));
+        Assert.Equal(2, deleteButtons);
+        Assert.Contains("Вопросов:", sender.Messages[4].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Admin_upload_with_wrong_type_is_rejected_before_download()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, null, new IncomingDocument("f", "notes.txt", 10)), TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("⛔ Поддерживаются только", sender.Messages[^1].Text, StringComparison.Ordinal);
+    }
 
     [Theory]
-    [InlineData("/start", MessageProcessor.StartText)]
     [InlineData("/help", MessageProcessor.HelpText)]
     [InlineData("/reset", MessageProcessor.ResetText)]
-    [InlineData("/start@Valera_He1per_BOT", MessageProcessor.StartText)]
+    [InlineData("/START@Valera_He1per_BOT", MessageProcessor.StartText)]
     [InlineData("/unknown", MessageProcessor.UnknownCommandText)]
     public async Task Commands_are_answered_without_the_pipeline(string command, string expected)
     {

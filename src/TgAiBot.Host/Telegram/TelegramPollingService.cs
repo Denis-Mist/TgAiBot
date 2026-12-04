@@ -39,13 +39,30 @@ public sealed partial class TelegramPollingService(
             var me = await bot.GetMe(stoppingToken).ConfigureAwait(false);
             LogStarted(logger, me.Username ?? me.FirstName);
             await bot.DeleteWebhook(settings.DropPendingUpdates, stoppingToken).ConfigureAwait(false);
-            await bot.SetMyCommands(
-                [
-                    new BotCommand { Command = "start", Description = "Приветствие и примеры вопросов" },
-                    new BotCommand { Command = "help", Description = "Как пользоваться ботом" },
-                    new BotCommand { Command = "reset", Description = "Начать заново" },
-                ],
-                cancellationToken: stoppingToken).ConfigureAwait(false);
+            BotCommand[] commands =
+            [
+                new BotCommand { Command = "start", Description = "Приветствие и меню" },
+                new BotCommand { Command = "faq", Description = "Частые вопросы" },
+                new BotCommand { Command = "about", Description = "О программе" },
+                new BotCommand { Command = "help", Description = "Как пользоваться ботом" },
+                new BotCommand { Command = "reset", Description = "Начать заново" },
+                new BotCommand { Command = "myid", Description = "Мой Telegram ID" },
+            ];
+            await bot.SetMyCommands(commands, cancellationToken: stoppingToken).ConfigureAwait(false);
+            foreach (var admin in settings.AdminIdSet)
+            {
+                try
+                {
+                    await bot.SetMyCommands(
+                        [.. commands, new BotCommand { Command = "admin", Description = "Админ-панель" }],
+                        BotCommandScope.Chat(admin), cancellationToken: stoppingToken).ConfigureAwait(false);
+                }
+                catch (ApiRequestException ex)
+                {
+                    // The admin has not started a chat with the bot yet; the /admin command still works.
+                    LogPollingError(logger, ex.GetType().Name, SecretMasker.Apply(ex.Message, settings.BotToken));
+                }
+            }
         }
         catch (ApiRequestException ex) when (ex.ErrorCode == 401)
         {
@@ -59,15 +76,21 @@ public sealed partial class TelegramPollingService(
         {
             try
             {
-                var updates = await bot.GetUpdates(offset, 100, settings.LongPollingTimeoutSeconds, [UpdateType.Message], stoppingToken)
+                var updates = await bot.GetUpdates(offset, 100, settings.LongPollingTimeoutSeconds, [UpdateType.Message, UpdateType.CallbackQuery], stoppingToken)
                     .ConfigureAwait(false);
                 foreach (var update in updates)
                 {
                     offset = update.Id + 1;
                     if (update.Message is { } message)
                     {
+                        var document = message.Document is { } d ? new IncomingDocument(d.FileId, d.FileName, d.FileSize) : null;
                         Track(processor.ProcessAsync(
-                            new IncomingMessage(message.Chat.Id, message.From?.Id ?? message.Chat.Id, message.Text), stoppingToken));
+                            new IncomingMessage(message.Chat.Id, message.From?.Id ?? message.Chat.Id, message.Text, document), stoppingToken));
+                    }
+                    else if (update.CallbackQuery is { Data: { } data, Message: { } source } callback)
+                    {
+                        Track(processor.HandleCallbackAsync(
+                            new IncomingCallback(callback.Id, source.Chat.Id, callback.From.Id, data), stoppingToken));
                     }
                 }
             }

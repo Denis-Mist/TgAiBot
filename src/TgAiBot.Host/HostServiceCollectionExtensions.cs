@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
 using TgAiBot.Core;
+using TgAiBot.Core.State;
 using TgAiBot.Host.Configuration;
 using TgAiBot.Host.Infrastructure;
 using TgAiBot.Host.Telegram;
@@ -32,6 +33,8 @@ public static class HostServiceCollectionExtensions
             return new TelegramBotClient(options.BotToken!, http);
         });
         services.AddSingleton<ITelegramSender, TelegramSender>();
+        services.AddSingleton<IAdminAlerts, TelegramAdminAlerts>();
+        services.AddSingleton<AdminPanel>();
         services.AddSingleton<MessageProcessor>();
         return services;
     }

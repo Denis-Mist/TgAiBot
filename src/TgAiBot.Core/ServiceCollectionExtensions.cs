@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using Polly;
 using TgAiBot.Core.Ai;
 using TgAiBot.Core.Answering;
+using TgAiBot.Core.Billing;
 using TgAiBot.Core.Configuration;
 using TgAiBot.Core.Documents;
 using TgAiBot.Core.KnowledgeBase;
@@ -31,6 +32,9 @@ public static class ServiceCollectionExtensions
         services.AddOptions<AnsweringOptions>().Bind(configuration.GetSection(AnsweringOptions.SectionName))
             .ValidateDataAnnotations().ValidateOnStart();
 
+        services.AddOptions<BillingOptions>().Bind(configuration.GetSection(BillingOptions.SectionName))
+            .ValidateDataAnnotations().ValidateOnStart();
+        services.AddHttpClient<IBillingClient, YandexBillingClient>("yandex-billing", client => client.Timeout = TimeSpan.FromSeconds(30));
         services.AddMemoryCache();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<BotStateStore>();

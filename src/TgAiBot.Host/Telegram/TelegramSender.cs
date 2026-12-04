@@ -2,17 +2,23 @@ using Microsoft.Extensions.Options;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
 using TgAiBot.Host.Configuration;
 using TgAiBot.Host.Infrastructure;
 
 namespace TgAiBot.Host.Telegram;
 
-/// <summary>Sends replies to Telegram.</summary>
+/// <summary>Talks to Telegram on behalf of the bot.</summary>
 public interface ITelegramSender
 {
-    Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken);
+    /// <summary>Sends plain text; <paramref name="markup"/> is attached to the last part of a split message.</summary>
+    Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null);
 
     Task SendTypingAsync(long chatId, CancellationToken cancellationToken);
+
+    Task AnswerCallbackAsync(string callbackId, string? text, CancellationToken cancellationToken);
+
+    Task DownloadFileAsync(string fileId, Stream destination, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -27,11 +33,13 @@ public sealed partial class TelegramSender(
     public const int MaxMessageLength = 4096;
     private const int MaxRetryAfterSeconds = 30;
 
-    public async Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken)
+    public async Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
     {
-        foreach (var part in Split(text, MaxMessageLength))
+        var parts = Split(text, MaxMessageLength);
+        for (var i = 0; i < parts.Count; i++)
         {
-            if (!await TrySendAsync(chatId, part, retry: true, cancellationToken).ConfigureAwait(false))
+            var partMarkup = i == parts.Count - 1 ? markup : null;
+            if (!await TrySendAsync(chatId, parts[i], partMarkup, retry: true, cancellationToken).ConfigureAwait(false))
             {
                 return;
             }
@@ -44,21 +52,40 @@ public sealed partial class TelegramSender(
         {
             await bot.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
-        catch (ApiRequestException ex)
-        {
-            LogSendFailed(logger, ex.ErrorCode, Mask(ex.Message));
-        }
         catch (RequestException ex)
         {
-            LogSendFailed(logger, 0, Mask(ex.Message));
+            LogSendFailed(logger, (ex as ApiRequestException)?.ErrorCode ?? 0, Mask(ex.Message));
         }
     }
 
-    private async Task<bool> TrySendAsync(long chatId, string text, bool retry, CancellationToken cancellationToken)
+    public async Task AnswerCallbackAsync(string callbackId, string? text, CancellationToken cancellationToken)
     {
         try
         {
-            await bot.SendMessage(chatId, text, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await bot.AnswerCallbackQuery(callbackId, text, cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (RequestException ex)
+        {
+            LogSendFailed(logger, (ex as ApiRequestException)?.ErrorCode ?? 0, Mask(ex.Message));
+        }
+    }
+
+    public async Task DownloadFileAsync(string fileId, Stream destination, CancellationToken cancellationToken)
+    {
+        var file = await bot.GetFile(fileId, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(file.FilePath))
+        {
+            throw new InvalidOperationException("Telegram did not return a file path (the file may be larger than 20 MB).");
+        }
+
+        await bot.DownloadFile(file.FilePath, destination, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> TrySendAsync(long chatId, string text, ReplyMarkup? markup, bool retry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await bot.SendMessage(chatId, text, replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (ApiRequestException ex) when (ex.ErrorCode == 429 && retry)
@@ -66,21 +93,16 @@ public sealed partial class TelegramSender(
             var seconds = Math.Clamp(ex.Parameters?.RetryAfter ?? 1, 1, MaxRetryAfterSeconds);
             LogRateLimited(logger, seconds);
             await Task.Delay(TimeSpan.FromSeconds(seconds), cancellationToken).ConfigureAwait(false);
-            return await TrySendAsync(chatId, text, retry: false, cancellationToken).ConfigureAwait(false);
+            return await TrySendAsync(chatId, text, markup, retry: false, cancellationToken).ConfigureAwait(false);
         }
         catch (ApiRequestException ex) when (ex.ErrorCode == 403)
         {
             LogBlocked(logger, chatId);
             return false;
         }
-        catch (ApiRequestException ex)
-        {
-            LogSendFailed(logger, ex.ErrorCode, Mask(ex.Message));
-            return false;
-        }
         catch (RequestException ex)
         {
-            LogSendFailed(logger, 0, Mask(ex.Message));
+            LogSendFailed(logger, (ex as ApiRequestException)?.ErrorCode ?? 0, Mask(ex.Message));
             return false;
         }
     }
@@ -130,6 +152,6 @@ public sealed partial class TelegramSender(
     [LoggerMessage(Level = LogLevel.Information, Message = "Chat {ChatId} blocked the bot; message not delivered")]
     private static partial void LogBlocked(ILogger logger, long chatId);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Telegram send failed ({ErrorCode}): {Message}")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Telegram request failed ({ErrorCode}): {Message}")]
     private static partial void LogSendFailed(ILogger logger, int errorCode, string message);
 }

@@ -28,6 +28,7 @@ try
     builder.Services.AddTgAiBot(builder.Configuration);
     builder.Services.AddHostedService<KnowledgeBaseInitializer>();
     builder.Services.AddHostedService<TelegramPollingService>();
+    builder.Services.AddHostedService<BalanceMonitorService>();
 
     var app = builder.Build();
     app.MapGet("/health", (IKnowledgeBaseProvider knowledgeBase, IAiService ai) => Results.Json(new
