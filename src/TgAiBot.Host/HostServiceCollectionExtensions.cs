@@ -18,6 +18,9 @@ public static class HostServiceCollectionExtensions
         services.AddTgAiBotCore(configuration);
         services.AddOptions<TelegramOptions>().Bind(configuration.GetSection(TelegramOptions.SectionName))
             .ValidateDataAnnotations().ValidateOnStart();
+        services.AddOptions<FeedbackOptions>().Bind(configuration.GetSection(FeedbackOptions.SectionName))
+            .ValidateDataAnnotations().ValidateOnStart();
+        services.AddSingleton<IFeedbackStore, FeedbackStore>();
 
         // The Telegram API URL contains the bot token, so this client must never log request URLs.
         services.AddHttpClient(TelegramHttpClientName).RemoveAllLoggers();

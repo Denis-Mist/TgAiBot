@@ -31,6 +31,9 @@ public interface ITelegramSender
     Task AnswerCallbackAsync(string callbackId, string? text, CancellationToken cancellationToken);
 
     Task DownloadFileAsync(string fileId, Stream destination, CancellationToken cancellationToken);
+
+    /// <summary>Copies a user message (text, photo or document) to an admin chat. Returns the new message id, or null on failure.</summary>
+    Task<int?> CopyMessageAsync(long toChatId, long fromChatId, int messageId, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -181,6 +184,24 @@ public sealed partial class TelegramSender(
         }
 
         await bot.DownloadFile(file.FilePath, destination, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<int?> CopyMessageAsync(long toChatId, long fromChatId, int messageId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await bot.CopyMessage(toChatId, fromChatId, messageId, cancellationToken: cancellationToken).ConfigureAwait(false)).Id;
+        }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 403)
+        {
+            LogBlocked(logger, toChatId);
+            return null;
+        }
+        catch (RequestException ex)
+        {
+            LogSendFailed(logger, (ex as ApiRequestException)?.ErrorCode ?? 0, Mask(ex.Message));
+            return null;
+        }
     }
 
     private async Task<int?> TrySendAsync(long chatId, string text, ReplyMarkup? markup, bool retry, CancellationToken cancellationToken)

@@ -9,7 +9,9 @@ public static class Menus
     public const string FaqButton = "📋 Частые вопросы";
     public const string AboutButton = "🎓 О программе";
     public const string HelpButton = "ℹ️ Помощь";
+    public const string FeedbackButton = "✉️ Обратная связь";
     public const string AdminButton = "⚙️ Админка";
+    public const string CancelButton = "❌ Отмена";
 
     public const string AboutQuestion =
         "Расскажи кратко о программе «Менеджмент организации»: направление, формы и сроки обучения, чему учат, где работают выпускники";
@@ -24,6 +26,7 @@ public static class Menus
         {
             new KeyboardButton[] { AskButton, FaqButton },
             new KeyboardButton[] { AboutButton, HelpButton },
+            new KeyboardButton[] { FeedbackButton },
         };
         if (isAdmin)
         {
@@ -52,7 +55,7 @@ public static class Menus
         {
             new[] { InlineKeyboardButton.WithCallbackData(AskButton, "nav:ask") },
             new[] { InlineKeyboardButton.WithCallbackData(FaqButton, "nav:faq"), InlineKeyboardButton.WithCallbackData(AboutButton, "nav:about") },
-            new[] { InlineKeyboardButton.WithCallbackData(HelpButton, "nav:help") },
+            new[] { InlineKeyboardButton.WithCallbackData(HelpButton, "nav:help"), InlineKeyboardButton.WithCallbackData(FeedbackButton, "nav:feedback") },
         };
         if (isAdmin)
         {
@@ -64,6 +67,10 @@ public static class Menus
 
     public static InlineKeyboardMarkup HomeOnly() =>
         new([[InlineKeyboardButton.WithCallbackData(AdminPanel.BackButton, AdminPanel.HomeCallback), InlineKeyboardButton.WithCallbackData(AdminPanel.HomeButton, AdminPanel.HomeCallback)]]);
+
+    /// <summary>Cancel the current feedback or reply input and return to the main menu.</summary>
+    public static InlineKeyboardMarkup FeedbackCancel() =>
+        new([[InlineKeyboardButton.WithCallbackData(CancelButton, "fb:cancel"), InlineKeyboardButton.WithCallbackData(AdminPanel.HomeButton, AdminPanel.HomeCallback)]]);
 
     internal static string Shorten(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
 }

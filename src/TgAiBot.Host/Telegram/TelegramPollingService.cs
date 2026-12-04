@@ -84,8 +84,19 @@ public sealed partial class TelegramPollingService(
                     if (update.Message is { } message)
                     {
                         var document = message.Document is { } d ? new IncomingDocument(d.FileId, d.FileName, d.FileSize) : null;
+                        var from = message.From;
                         Track(processor.ProcessAsync(
-                            new IncomingMessage(message.Chat.Id, message.From?.Id ?? message.Chat.Id, message.Text, document, message.Id), stoppingToken));
+                            new IncomingMessage(
+                                message.Chat.Id,
+                                from?.Id ?? message.Chat.Id,
+                                message.Text ?? message.Caption,
+                                document,
+                                message.Id,
+                                from?.FirstName,
+                                from?.LastName,
+                                from?.Username,
+                                message.ReplyToMessage?.Id,
+                                message.Photo is { Length: > 0 }), stoppingToken));
                     }
                     else if (update.CallbackQuery is { Data: { } data, Message: { } source } callback)
                     {

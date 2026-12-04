@@ -26,9 +26,11 @@ public sealed partial class AdminPanel(
     IOptions<TelegramOptions> telegramOptions,
     IOptions<BillingOptions> billingOptions,
     IOptions<YandexAiOptions> aiOptions,
+    IOptions<FeedbackOptions> feedbackOptions,
     IKnowledgeBaseProvider knowledgeBase,
     DocumentLibrary library,
     IBotState state,
+    IFeedbackStore feedback,
     IAiService ai,
     IBillingClient billing,
     ILogger<AdminPanel> logger)
@@ -36,6 +38,9 @@ public sealed partial class AdminPanel(
     public const string AccessDenied = "Эта функция доступна только администраторам.";
 
     public bool IsAdmin(long userId) => telegramOptions.Value.AdminIdSet.Contains(userId);
+
+    /// <summary>Telegram user ids that receive feedback and may reply.</summary>
+    public IReadOnlySet<long> AdminIds => telegramOptions.Value.AdminIdSet;
 
     public static string ModeTitle(AnswerMode mode) => mode == AnswerMode.Full
         ? "🧠 ИИ сразу — вся база документов передаётся модели"
@@ -46,12 +51,13 @@ public sealed partial class AdminPanel(
     /// <summary>bot.db settings key of the per-admin «service information» switch ("1" — on).</summary>
     internal static string ServiceInfoKey(long userId) => "service_info:" + userId.ToString(CultureInfo.InvariantCulture);
 
-    public static InlineKeyboardMarkup MainMenu(bool serviceInfo = false) => new(
+    public static InlineKeyboardMarkup MainMenu(bool serviceInfo = false, int unanswered = 0) => new(
     [
         [InlineKeyboardButton.WithCallbackData(Menus.AskButton, "adm:ask")],
         [InlineKeyboardButton.WithCallbackData("📊 Статус", "adm:status"), InlineKeyboardButton.WithCallbackData("📈 Статистика", "adm:stats")],
         [InlineKeyboardButton.WithCallbackData("🔀 Режим ответов", "adm:mode")],
         [InlineKeyboardButton.WithCallbackData(ServiceInfoButton + (serviceInfo ? ": вкл ✅" : ": выкл"), "adm:svc")],
+        [InlineKeyboardButton.WithCallbackData(unanswered > 0 ? $"📬 Обращения ({unanswered})" : "📬 Обращения", "adm:inbox")],
         [InlineKeyboardButton.WithCallbackData("📚 Документы", "adm:docs"), InlineKeyboardButton.WithCallbackData("📤 Загрузить", "adm:upload")],
         [InlineKeyboardButton.WithCallbackData("🔄 Переиндексировать", "adm:reindex")],
         [InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
@@ -79,9 +85,13 @@ public sealed partial class AdminPanel(
         [InlineKeyboardButton.WithCallbackData(BackButton, target), InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
     ]);
 
-    public async Task<PanelReply> MenuAsync(long userId, CancellationToken cancellationToken, string notice = "") => new(
-        "⚙️ <b>Админ-панель</b>\n\n" + notice + "Выберите действие:",
-        MainMenu(await IsServiceInfoEnabledAsync(userId, cancellationToken).ConfigureAwait(false)));
+    public async Task<PanelReply> MenuAsync(long userId, CancellationToken cancellationToken, string notice = "")
+    {
+        var unanswered = await feedback.CountUnansweredAsync(cancellationToken).ConfigureAwait(false);
+        return new(
+            "⚙️ <b>Админ-панель</b>\n\n" + notice + "Выберите действие:",
+            MainMenu(await IsServiceInfoEnabledAsync(userId, cancellationToken).ConfigureAwait(false), unanswered));
+    }
 
     /// <summary>
     /// True when this user is an administrator and switched «Служебная информация» on (stored per admin in bot.db).
@@ -122,6 +132,8 @@ public sealed partial class AdminPanel(
                 return ConfirmDelete(parts[2]);
             case "delok" when parts.Length > 2:
                 return await DeleteAsync(parts[2], cancellationToken).ConfigureAwait(false);
+            case "inbox":
+                return await InboxAsync(cancellationToken).ConfigureAwait(false);
             case "upload":
                 return UploadHelp();
             case "reindex":
@@ -146,6 +158,37 @@ public sealed partial class AdminPanel(
                         [InlineKeyboardButton.WithCallbackData((mode == AnswerMode.Economy ? "✅ " : string.Empty) + "💰 Экономия ИИ", "adm:mode:Economy")],
                         [InlineKeyboardButton.WithCallbackData(BackButton, "adm:menu"), InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
                     ]));
+    }
+
+    private async Task<PanelReply> InboxAsync(CancellationToken cancellationToken)
+    {
+        var unanswered = await feedback.CountUnansweredAsync(cancellationToken).ConfigureAwait(false);
+        var recent = await feedback.ListRecentAsync(feedbackOptions.Value.RecentListLimit, cancellationToken).ConfigureAwait(false);
+        var builder = new StringBuilder("📬 <b>Обращения</b>\n\nНеотвеченных: ").Append(unanswered).AppendLine();
+        if (recent.Count == 0)
+        {
+            builder.AppendLine("\nПока нет ни одного обращения.");
+            return new PanelReply(builder.ToString(), Back());
+        }
+
+        var rows = new List<InlineKeyboardButton[]>();
+        foreach (var item in recent)
+        {
+            var when = item.Created.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM HH:mm", CultureInfo.InvariantCulture);
+            var who = H(FeedbackFormatter.ShortName(item));
+            var preview = H(FeedbackFormatter.Preview(item.Text, 80));
+            var status = item.Answered is null ? "не отвечено" : "отвечено";
+            builder.AppendLine().Append('#').Append(item.Id).Append(" · ").Append(when)
+                .Append(" · ").Append(who).Append(" · ").Append(status).AppendLine()
+                .Append('«').Append(preview).Append('»').AppendLine();
+            if (item.Answered is null)
+            {
+                rows.Add([InlineKeyboardButton.WithCallbackData($"✉️ Ответить #{item.Id}", $"fb:reply:{item.Id}")]);
+            }
+        }
+
+        rows.Add([InlineKeyboardButton.WithCallbackData(BackButton, "adm:menu"), InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)]);
+        return new PanelReply(builder.ToString(), new InlineKeyboardMarkup(rows));
     }
 
     private static PanelReply UploadHelp() => new(

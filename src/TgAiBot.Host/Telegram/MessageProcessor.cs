@@ -8,7 +8,17 @@ using TgAiBot.Host.Configuration;
 namespace TgAiBot.Host.Telegram;
 
 /// <summary>An incoming Telegram message reduced to what the bot needs.</summary>
-public sealed record IncomingMessage(long ChatId, long UserId, string? Text, IncomingDocument? Document = null, int MessageId = 0);
+public sealed record IncomingMessage(
+    long ChatId,
+    long UserId,
+    string? Text,
+    IncomingDocument? Document = null,
+    int MessageId = 0,
+    string? FirstName = null,
+    string? LastName = null,
+    string? Username = null,
+    int? ReplyToMessageId = null,
+    bool HasPhoto = false);
 
 /// <summary>A file sent to the bot.</summary>
 public sealed record IncomingDocument(string FileId, string? FileName, long? Size);
@@ -44,6 +54,7 @@ public sealed partial class MessageProcessor : IDisposable
         ❓ Задать вопрос — как спрашивать
         📋 Частые вопросы — популярные вопросы одним нажатием
         🎓 О программе — краткий рассказ о программе по документам
+        ✉️ Обратная связь — написать администраторам (без обращения к ИИ)
 
         Команды: /start — приветствие, /faq — частые вопросы, /about — о программе, /reset — начать заново, /myid — ваш Telegram ID.
         """;
@@ -67,6 +78,9 @@ public sealed partial class MessageProcessor : IDisposable
     private readonly IAnswerService _answers;
     private readonly ITelegramSender _sender;
     private readonly AdminPanel _admin;
+    private readonly IFeedbackStore _feedback;
+    private readonly FeedbackOptions _feedbackOptions;
+    private readonly TimeProvider _time;
     private readonly IReadOnlyList<string> _faq;
     private readonly ILogger<MessageProcessor> _logger;
     private readonly ConcurrentDictionary<long, byte> _activeUsers = new();
@@ -80,12 +94,23 @@ public sealed partial class MessageProcessor : IDisposable
     private readonly SemaphoreSlim _concurrency;
 
     public MessageProcessor(
-        IAnswerService answers, ITelegramSender sender, AdminPanel admin, IOptions<TelegramOptions> options, ILogger<MessageProcessor> logger)
+        IAnswerService answers,
+        ITelegramSender sender,
+        AdminPanel admin,
+        IFeedbackStore feedback,
+        IOptions<TelegramOptions> options,
+        IOptions<FeedbackOptions> feedbackOptions,
+        TimeProvider timeProvider,
+        ILogger<MessageProcessor> logger)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(feedbackOptions);
         _answers = answers;
         _sender = sender;
         _admin = admin;
+        _feedback = feedback;
+        _feedbackOptions = feedbackOptions.Value;
+        _time = timeProvider;
         _faq = options.Value.Faq;
         _logger = logger;
         var perMinute = options.Value.UserRequestsPerMinute;
@@ -106,6 +131,16 @@ public sealed partial class MessageProcessor : IDisposable
     {
         ArgumentNullException.ThrowIfNull(message);
         var isAdmin = _admin.IsAdmin(message.UserId);
+        if (isAdmin && await TryHandleNativeAdminReplyAsync(message, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        if (await TryHandleSessionAsync(message, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
         if (message.Document is { } document)
         {
             await HandleDocumentAsync(message.ChatId, message.UserId, isAdmin, document, cancellationToken).ConfigureAwait(false);
@@ -133,6 +168,9 @@ public sealed partial class MessageProcessor : IDisposable
             case Menus.AboutButton:
                 await AnswerQuestionAsync(message.ChatId, message.UserId, Menus.AboutQuestion, cancellationToken).ConfigureAwait(false);
                 return;
+            case Menus.FeedbackButton:
+                await BeginFeedbackAsync(message, cancellationToken).ConfigureAwait(false);
+                return;
             case Menus.AdminButton:
                 await SendAdminMenuAsync(message, isAdmin, cancellationToken).ConfigureAwait(false);
                 return;
@@ -159,6 +197,25 @@ public sealed partial class MessageProcessor : IDisposable
 
         // Always answer the callback first so that the button stops spinning.
         await _sender.AnswerCallbackAsync(callback.CallbackId, null, cancellationToken).ConfigureAwait(false);
+
+        if (callback.Data.StartsWith("fb:", StringComparison.Ordinal))
+        {
+            await HandleFeedbackCallbackAsync(callback, isAdmin, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (callback.Data is AdminPanel.HomeCallback or "nav:ask" or "nav:faq" or "nav:help" or "nav:about" ||
+            callback.Data.StartsWith("faq:", StringComparison.Ordinal) ||
+            callback.Data.StartsWith("adm:", StringComparison.Ordinal))
+        {
+            await _feedback.ClearSessionAsync(callback.UserId, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (callback.Data == "nav:feedback")
+        {
+            await BeginFeedbackFromCallbackAsync(callback, cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         if (callback.Data.StartsWith("faq:", StringComparison.Ordinal) &&
             int.TryParse(callback.Data.AsSpan(4), System.Globalization.CultureInfo.InvariantCulture, out var index) &&

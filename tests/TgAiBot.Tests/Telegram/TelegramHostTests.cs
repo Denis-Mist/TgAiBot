@@ -32,7 +32,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
         public List<(int MessageId, string Text)> Edits { get; } = [];
 
-        public List<(int MessageId, string Text)> Sent { get; } = [];
+        public List<(int MessageId, long ChatId, string Text)> Sent { get; } = [];
 
         /// <summary>When false, edits fail (message too old / deleted) and the processor must fall back to sending a new message.</summary>
         public bool EditsSucceed { get; set; } = true;
@@ -47,7 +47,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
                 id = _nextId++;
                 Messages.Add((chatId, html));
                 Markups.Add(markup);
-                Sent.Add((id, html));
+                Sent.Add((id, chatId, html));
             }
 
             return Task.FromResult<int?>(id);
@@ -109,6 +109,20 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
             Typing++;
             return Task.CompletedTask;
         }
+
+        public List<(long ToChatId, long FromChatId, int MessageId)> Copied { get; } = [];
+
+        public Task<int?> CopyMessageAsync(long toChatId, long fromChatId, int messageId, CancellationToken cancellationToken)
+        {
+            int id;
+            lock (Messages)
+            {
+                id = _nextId++;
+                Copied.Add((toChatId, fromChatId, messageId));
+            }
+
+            return Task.FromResult<int?>(id);
+        }
     }
 
     private sealed class StubAnswers(Func<string, Task<AnswerResult>> answer) : IAnswerService
@@ -134,9 +148,12 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         }
 
         var library = new DocumentLibrary(fixture.Provider, [new DocxExtractor(NullLogger<DocxExtractor>.Instance), new MarkdownExtractor(NullLogger<MarkdownExtractor>.Instance)], kbOptions, NullLogger<DocumentLibrary>.Instance);
-        var panel = new AdminPanel(telegram, Options.Create(new BillingOptions()), Options.Create(new YandexAiOptions()), fixture.Provider,
-            library, State, new FakeAiService(configured: false), new StubBilling(), NullLogger<AdminPanel>.Instance);
-        return new(answers, sender, panel, telegram, NullLogger<MessageProcessor>.Instance);
+        var stateOptions = Options.Create(TestEnvironment.KnowledgeBaseOptions());
+        var feedback = new FeedbackStore(stateOptions, TimeProvider.System);
+        var feedbackOptions = Options.Create(new FeedbackOptions());
+        var panel = new AdminPanel(telegram, Options.Create(new BillingOptions()), Options.Create(new YandexAiOptions()), feedbackOptions, fixture.Provider,
+            library, State, feedback, new FakeAiService(configured: false), new StubBilling(), NullLogger<AdminPanel>.Instance);
+        return new(answers, sender, panel, feedback, telegram, feedbackOptions, TimeProvider.System, NullLogger<MessageProcessor>.Instance);
     }
 
     private sealed class StubBilling : IBillingClient
@@ -720,6 +737,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.False(keyboard.OneTimeKeyboard);
         var texts = keyboard.Keyboard.SelectMany(r => r).Select(b => b.Text).ToList();
         Assert.Contains(Menus.AskButton, texts);
+        Assert.Contains(Menus.FeedbackButton, texts);
         if (admin)
         {
             Assert.Contains(Menus.AdminButton, texts);
