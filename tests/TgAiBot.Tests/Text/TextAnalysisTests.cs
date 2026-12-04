@@ -40,6 +40,8 @@ public class TextAnalysisTests
     [InlineData("проход", "проходн", false)]
     [InlineData("строк", "срок", false)]
     [InlineData("20271", "2027", false)]
+    [InlineData("формирован", "форм", false)]
+    [InlineData("формат", "форм", true)]
     public void Text_stem_matches_pattern_by_prefix_only_when_pattern_is_long_enough(
         string candidate, string pattern, bool expected)
     {

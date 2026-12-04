@@ -27,11 +27,12 @@ public class AnswerServiceTests(KnowledgeBaseFixture fixture) : IClassFixture<Kn
     }
 
     /// <summary>Economy mode («Экономия ИИ») unless <paramref name="mode"/> says otherwise.</summary>
-    private AnswerService Create(IAiService ai, AnsweringOptions? options = null, AnswerMode mode = AnswerMode.Economy)
+    private AnswerService Create(IAiService ai, AnsweringOptions? options = null, AnswerMode mode = AnswerMode.Economy,
+        SearchOptions? search = null)
     {
         State.SetModeAsync(mode, CancellationToken.None).GetAwaiter().GetResult();
         return new(fixture.Provider, fixture.Retriever, ai, new MemoryCache(new MemoryCacheOptions()), State, _alerts,
-            Options.Create(fixture.SearchOptions), Options.Create(options ?? new AnsweringOptions()),
+            Options.Create(search ?? fixture.SearchOptions), Options.Create(options ?? new AnsweringOptions()),
             Options.Create(new YandexAiOptions()), NullLogger<AnswerService>.Instance);
     }
 
@@ -46,7 +47,9 @@ public class AnswerServiceTests(KnowledgeBaseFixture fixture) : IClassFixture<Kn
         await service.AnswerAsync("Есть ли общежитие?", TestContext.Current.CancellationToken);
 
         Assert.Equal(AnswerKind.Generated, result.Kind);
-        Assert.Contains("Источники:", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Источники", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("[16]", result.Text, StringComparison.Ordinal);
+        Assert.NotEmpty(result.Trace!.CitedSources);
         Assert.Equal(fixture.Provider.Current.Chunks.Count, System.Text.RegularExpressions.Regex.Matches(system, @"^\[\d+\] \(", System.Text.RegularExpressions.RegexOptions.Multiline).Count);
         Assert.Contains("Конкурент (другой вуз", system, StringComparison.Ordinal);
         Assert.Equal(system, ai.LastMessages![0].Content);
@@ -101,14 +104,61 @@ public class AnswerServiceTests(KnowledgeBaseFixture fixture) : IClassFixture<Kn
     }
 
     [Fact]
-    public async Task Missing_information_returns_canonical_reply_without_calling_the_model()
+    public async Task Missing_information_with_fallback_disabled_does_not_call_the_model()
     {
         var ai = new FakeAiService();
-        var result = await Create(ai).AnswerAsync("Сколько стоит общежитие?", TestContext.Current.CancellationToken);
+        var result = await Create(ai, search: new SearchOptions { EconomyFallbackToFull = false })
+            .AnswerAsync("Сколько стоит общежитие?", TestContext.Current.CancellationToken);
 
         Assert.Equal(AnswerKind.NoInformation, result.Kind);
         Assert.StartsWith(AnswerTexts.NoInformation, result.Text, StringComparison.Ordinal);
         Assert.Equal(0, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Economy_mode_falls_back_to_full_context_when_search_finds_nothing()
+    {
+        var ai = new FakeAiService(_ => AnswerTexts.NoInformation + ".");
+        var result = await Create(ai).AnswerAsync("Сколько стоит общежитие?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.Generated, result.Kind);
+        Assert.Equal(1, ai.Calls);
+        Assert.Equal(AnswerService.EconomyFallbackRoute, result.Trace!.Route);
+        Assert.Equal(fixture.Provider.Current.Chunks.Count, result.Trace.FragmentsSent);
+        Assert.Equal(0, result.Trace.FragmentsFound);
+        Assert.Equal(AnswerMode.Economy, result.Trace.Mode);
+        Assert.StartsWith(AnswerTexts.NoInformation, result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Источники", result.Text, StringComparison.Ordinal);
+        var system = ai.LastMessages![0].Content;
+        Assert.Equal(fixture.Provider.Current.Chunks.Count,
+            System.Text.RegularExpressions.Regex.Matches(system, @"^\[\d+\] \(", System.Text.RegularExpressions.RegexOptions.Multiline).Count);
+        Assert.Equal("Вопрос пользователя: Сколько стоит общежитие?", ai.LastMessages[1].Content);
+    }
+
+    [Fact]
+    public async Task Economy_fallback_applies_when_every_part_of_a_compound_question_is_missing()
+    {
+        var ai = new FakeAiService(_ => AnswerTexts.NoInformation + ".");
+        var result = await Create(ai).AnswerAsync("Есть ли общежитие и какая стипендия?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, ai.Calls);
+        Assert.Equal(AnswerService.EconomyFallbackRoute, result.Trace!.Route);
+        Assert.True(result.Trace.Parts >= 2);
+        Assert.Equal(0, result.Trace.RelevantParts);
+        Assert.Equal(fixture.Provider.Current.Chunks.Count, result.Trace.FragmentsSent);
+    }
+
+    [Fact]
+    public async Task Economy_does_not_fall_back_to_full_when_only_some_parts_are_missing()
+    {
+        var ai = new FakeAiService(_ => "Очная форма — 4 года, очно-заочная — 5 лет [1].");
+        var result = await Create(ai).AnswerAsync("Сколько длится обучение и есть ли общежитие?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, ai.Calls);
+        Assert.NotEqual(AnswerService.EconomyFallbackRoute, result.Trace!.Route);
+        Assert.True(result.Trace.FragmentsSent < fixture.Provider.Current.Chunks.Count);
+        Assert.Contains("общежитие»: " + AnswerTexts.NoInformation, result.Text, StringComparison.Ordinal);
+        Assert.Contains("в документах не найдено", ai.LastMessages![1].Content, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -119,12 +169,12 @@ public class AnswerServiceTests(KnowledgeBaseFixture fixture) : IClassFixture<Kn
 
         Assert.Equal(AnswerKind.Fragments, result.Kind);
         Assert.StartsWith(AnswerTexts.NotConfigured, result.Text, StringComparison.Ordinal);
-        Assert.Contains("страница 1", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("страница", result.Text, StringComparison.Ordinal);
         Assert.Equal(0, ai.Calls);
     }
 
     [Fact]
-    public async Task Grounded_model_answer_gets_sources_and_is_cached()
+    public async Task Grounded_model_answer_has_no_sources_in_text_but_in_trace_and_is_cached()
     {
         var ai = new FakeAiService(_ => "Очная форма — 4 года, очно-заочная — 5 лет [1].");
         var service = Create(ai);
@@ -133,8 +183,12 @@ public class AnswerServiceTests(KnowledgeBaseFixture fixture) : IClassFixture<Kn
         var second = await service.AnswerAsync("сколько лет учиться", TestContext.Current.CancellationToken);
 
         Assert.Equal(AnswerKind.Generated, first.Kind);
-        Assert.Contains("Источники:", first.Text, StringComparison.Ordinal);
-        Assert.Contains("[1] «", first.Text, StringComparison.Ordinal);
+        Assert.Equal("Очная форма — 4 года, очно-заочная — 5 лет.", first.Text);
+        Assert.DoesNotContain("Источники", first.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("«", first.Text, StringComparison.Ordinal);
+        Assert.NotEmpty(first.Trace!.CitedSources);
+        Assert.Equal(first.Text, second.Text);
+        Assert.Equal(first.Trace.CitedSources, second.Trace!.CitedSources);
         Assert.True(second.FromCache);
         Assert.Equal(1, ai.Calls);
         Assert.Contains(ai.LastMessages!, m => m.Role == "system" && m.Content.Contains(AnswerTexts.NoInformation, StringComparison.Ordinal));

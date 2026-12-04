@@ -19,11 +19,11 @@ public class AnswerServiceTraceTests(KnowledgeBaseFixture fixture) : IClassFixtu
         public Task AlertAsync(string key, string message, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
-    private AnswerService Create(IAiService ai, AnswerMode mode)
+    private AnswerService Create(IAiService ai, AnswerMode mode, SearchOptions? search = null)
     {
         State.SetModeAsync(mode, CancellationToken.None).GetAwaiter().GetResult();
         return new(fixture.Provider, fixture.Retriever, ai, new MemoryCache(new MemoryCacheOptions()), State, new NoAlerts(),
-            Options.Create(fixture.SearchOptions), Options.Create(new AnsweringOptions()),
+            Options.Create(search ?? fixture.SearchOptions), Options.Create(new AnsweringOptions()),
             Options.Create(new YandexAiOptions()), NullLogger<AnswerService>.Instance);
     }
 
@@ -54,6 +54,33 @@ public class AnswerServiceTraceTests(KnowledgeBaseFixture fixture) : IClassFixtu
     }
 
     [Fact]
+    public async Task Follow_up_part_about_a_competitor_is_searched_with_competitors_allowed()
+    {
+        var ai = new FakeAiService(_ => "ГУУ отличается практической направленностью [1], в МИСИС обучение стоит 390 000 рублей [2].");
+        var service = Create(ai, AnswerMode.Economy);
+
+        var result = await service.AnswerAsync("Чем ГУУ лучше МИСИС и сколько стоит там обучение?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, result.Trace!.Parts);
+        Assert.Equal(2, result.Trace.RelevantParts);
+        Assert.Equal(1, ai.Calls);
+        Assert.DoesNotContain(ai.LastMessages!, m => m.Content.Contains("в документах не найдено", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Missing_concepts_are_reported_in_the_service_info_only()
+    {
+        var ai = new FakeAiService(_ => "Срок обучения — 4 года [1].");
+        var service = Create(ai, AnswerMode.Economy);
+
+        var result = await service.AnswerAsync("Какой срок обучения и есть ли общежитие?", TestContext.Current.CancellationToken);
+
+        Assert.Contains("общежитие", result.Trace!.MissingConcepts);
+        Assert.Contains(AnswerTraceFormatter.Lines(result.Trace, result.Kind), l => l.StartsWith("Не подтверждено документами:", StringComparison.Ordinal) && l.Contains("общежитие", StringComparison.Ordinal));
+        Assert.DoesNotContain("Не подтверждено", result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Cached_answer_is_marked_and_costs_nothing()
     {
         var ai = new FakeAiService(_ => "Срок обучения — 4 года [1].");
@@ -74,10 +101,11 @@ public class AnswerServiceTraceTests(KnowledgeBaseFixture fixture) : IClassFixtu
     }
 
     [Fact]
-    public async Task No_information_in_economy_mode_does_not_call_the_model()
+    public async Task No_information_in_economy_mode_does_not_call_the_model_when_fallback_is_off()
     {
         var ai = new FakeAiService();
-        var result = await Create(ai, AnswerMode.Economy).AnswerAsync("Есть ли общежитие?", TestContext.Current.CancellationToken);
+        var result = await Create(ai, AnswerMode.Economy, new SearchOptions { EconomyFallbackToFull = false })
+            .AnswerAsync("Есть ли общежитие?", TestContext.Current.CancellationToken);
 
         Assert.Equal(AnswerKind.NoInformation, result.Kind);
         Assert.False(result.Trace!.ModelCalled);
@@ -85,6 +113,20 @@ public class AnswerServiceTraceTests(KnowledgeBaseFixture fixture) : IClassFixtu
         Assert.Equal("не выполнялась", result.Trace.Verification);
         Assert.Equal("в документах не найдено", result.Trace.SkipReason);
         Assert.Equal("Токены: 0 — модель не вызывалась (в документах не найдено)", AnswerTraceFormatter.TokensLine(result.Trace));
+    }
+
+    [Fact]
+    public async Task Economy_fallback_to_full_is_visible_in_service_info()
+    {
+        var ai = new FakeAiService(_ => AnswerTexts.NoInformation + ".");
+        var result = await Create(ai, AnswerMode.Economy).AnswerAsync("Есть ли общежитие?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.Generated, result.Kind);
+        Assert.True(result.Trace!.ModelCalled);
+        Assert.Equal(AnswerService.EconomyFallbackRoute, result.Trace.Route);
+        var footer = string.Join("\n", AnswerTraceFormatter.Lines(result.Trace, result.Kind));
+        Assert.Contains(AnswerService.EconomyFallbackRoute, footer, StringComparison.Ordinal);
+        Assert.Contains("💰 Экономия ИИ", footer, StringComparison.Ordinal);
     }
 
     [Fact]

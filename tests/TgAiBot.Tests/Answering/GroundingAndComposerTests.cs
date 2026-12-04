@@ -57,22 +57,44 @@ public class GroundingAndComposerTests
     }
 
     [Fact]
-    public void Composer_numbers_sources_by_slide_or_page_and_lists_them()
+    public void Composer_removes_markers_and_sources_for_users()
     {
         var text = AnswerComposer.Compose("Практика: Минпромторг [3] [4]. Срок 4 года [1].", Fragments);
 
-        Assert.StartsWith("Практика: Минпромторг [1]. Срок 4 года [2].", text, StringComparison.Ordinal);
-        Assert.Contains("Источники:\n[1] «презентация.pptx», слайд 2\n[2] «буклет.docx», страница 1", text.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+        Assert.Equal("Практика: Минпромторг. Срок 4 года.", text);
+    }
+
+    [Theory]
+    [InlineData("Срок 4 года (слайд 2) [1].", "Срок 4 года.")]
+    [InlineData("Срок 4 года (см. страницу 1).", "Срок 4 года.")]
+    [InlineData("Срок 4 года («буклет.docx», стр. 1).", "Срок 4 года.")]
+    [InlineData("Срок 4 года [1].\n\nИсточники:\n[1] «буклет.docx», страница 1", "Срок 4 года.")]
+    [InlineData("Нужны документы (паспорт, аттестат) [2].", "Нужны документы (паспорт, аттестат).")]
+    public void Composer_strips_source_mentions_but_keeps_ordinary_parentheses(string answer, string expected)
+    {
+        Assert.Equal(expected, AnswerComposer.Compose(answer, Fragments));
     }
 
     [Fact]
-    public void Fragments_fallback_shows_sources_and_missing_parts()
+    public void Fragments_fallback_hides_sources_and_shows_missing_parts()
     {
         var text = AnswerComposer.ComposeFragments("Заголовок", Fragments, 2, 30, ["сколько стоит общежитие"]);
 
-        Assert.Contains("— «буклет.docx», страница 1:", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("буклет.docx", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("страница", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Минпромторг", text, StringComparison.Ordinal);
         Assert.Contains("«сколько стоит общежитие»: " + AnswerTexts.NoInformation, text, StringComparison.Ordinal);
         Assert.Contains("…", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Fragments_fallback_cuts_the_document_name_from_the_section_path()
+    {
+        ContextFragment[] fragments = [Fragment(1, "Менеджмент_организации_буклет2027 > Срок обучения:\n• 4 года (очная форма)", slide: null, page: 1)];
+
+        var text = AnswerComposer.ComposeFragments("Заголовок", fragments, 3, 700, []);
+
+        Assert.DoesNotContain("буклет2027", text, StringComparison.Ordinal);
+        Assert.Contains("— Срок обучения:\n• 4 года (очная форма)", text.ReplaceLineEndings("\n"), StringComparison.Ordinal);
     }
 }

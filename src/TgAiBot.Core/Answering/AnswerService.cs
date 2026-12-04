@@ -17,11 +17,13 @@ namespace TgAiBot.Core.Answering;
 /// <item><b>Full</b> (default): the whole knowledge base — numbered fragments with their sources — is the stable system
 /// message and the question goes to the model directly. If the base grows beyond <c>MaxFullContextChars</c>,
 /// only locally found fragments are sent (hybrid fallback).</item>
-/// <item><b>Economy</b> («Экономия ИИ»): local search with a relevance threshold first; nothing relevant — canonical
-/// «no information» reply without calling the model; otherwise only the relevant fragments are sent.</item>
+/// <item><b>Economy</b> («Экономия ИИ»): local search with a relevance threshold first; only the relevant fragments
+/// are sent. If nothing is relevant and <c>Search:EconomyFallbackToFull</c> is on (the default), the question is
+/// retried with the whole knowledge base (same as full mode). Otherwise the canonical «no information» reply is
+/// returned without calling the model.</item>
 /// </list>
 /// In both modes the answer is verified (citations, numbers, e-mails, links); an unverified answer, a failed or
-/// unconfigured model falls back to fragments shown verbatim. Sources are listed; verified answers are cached.
+/// unconfigured model falls back to fragments shown verbatim. Sources are kept for the admin service info; verified answers are cached.
 /// </summary>
 public sealed partial class AnswerService(
     IKnowledgeBaseProvider knowledgeBase,
@@ -85,11 +87,14 @@ public sealed partial class AnswerService(
         return result with { Trace = trace };
     }
 
+    internal const string EconomyFallbackRoute = "эконом: не найдено → полный режим";
+
     private async Task<AnswerResult> AnswerWithFullContextAsync(
-        string question, (IReadOnlyList<ContextFragment> Fragments, string Prompt) full, AnswerTrace trace, CancellationToken cancellationToken)
+        string question, (IReadOnlyList<ContextFragment> Fragments, string Prompt) full, AnswerTrace trace, CancellationToken cancellationToken,
+        IReadOnlyList<RetrievalResult>? parts = null)
     {
         // Local search is cheap; in this mode it only feeds the service information and the fallback.
-        var parts = await RetrieveAsync(question, trace, cancellationToken).ConfigureAwait(false);
+        parts ??= await RetrieveAsync(question, trace, cancellationToken).ConfigureAwait(false);
         trace.Route = "модель, вся база";
         trace.FragmentsSent = full.Fragments.Count;
         var cacheKey = CacheKey(AnswerMode.Full, question);
@@ -121,6 +126,16 @@ public sealed partial class AnswerService(
         var parts = await RetrieveAsync(question, trace, cancellationToken).ConfigureAwait(false);
         if (parts.All(p => !p.IsRelevant))
         {
+            // Compound questions fall back only when every part missed — a partial hit stays on found fragments.
+            if (mode == AnswerMode.Economy && _search.EconomyFallbackToFull && ai.IsConfigured
+                && FullContext() is { } full)
+            {
+                var result = await AnswerWithFullContextAsync(question, full, trace, cancellationToken, parts)
+                    .ConfigureAwait(false);
+                trace.Route = EconomyFallbackRoute;
+                return result;
+            }
+
             trace.Route = "без модели: в документах не найдено";
             trace.SkipReason = "в документах не найдено";
             return new AnswerResult(AnswerTexts.NoInformation + ".", AnswerKind.NoInformation);
@@ -200,12 +215,26 @@ public sealed partial class AnswerService(
             parts.Add(await retriever.RetrieveAsync(part, cancellationToken).ConfigureAwait(false));
         }
 
+        // Follow-up parts («…и сколько стоит там обучение?») do not repeat the name of the other university:
+        // when one part is about competitors, the parts that found nothing are searched again with competitors allowed.
+        if (parts.Any(p => p.CompetitorsAllowed) && parts.Any(p => !p.IsRelevant && !p.CompetitorsAllowed))
+        {
+            for (var i = 0; i < parts.Count; i++)
+            {
+                if (!parts[i].IsRelevant && !parts[i].CompetitorsAllowed)
+                {
+                    parts[i] = await retriever.RetrieveAsync(parts[i].Question, cancellationToken, allowCompetitors: true).ConfigureAwait(false);
+                }
+            }
+        }
+
         LogRetrieval(logger, parts.Count, parts.Count(p => p.IsRelevant), parts.Max(p => p.BestCoverage));
         var found = parts.Where(p => p.IsRelevant).SelectMany(p => p.Chunks).DistinctBy(c => c.Chunk.Id).ToList();
         trace.Parts = parts.Count;
         trace.RelevantParts = parts.Count(p => p.IsRelevant);
         trace.Relevance = parts.Max(p => p.BestCoverage);
         trace.FragmentsFound = found.Count;
+        trace.MissingConcepts = [.. parts.SelectMany(p => p.MissingConcepts).Distinct(StringComparer.OrdinalIgnoreCase)];
         trace.FoundSources = [.. found.Select(c => c.Chunk.Location.ToDisplayString()).Distinct()];
         return parts;
     }

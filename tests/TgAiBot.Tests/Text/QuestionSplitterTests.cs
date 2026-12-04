@@ -12,6 +12,13 @@ public class QuestionSplitterTests
     }
 
     [Fact]
+    public void Question_words_in_oblique_cases_start_a_new_part()
+    {
+        var parts = QuestionSplitter.Split("Какие партнёры у программы и кем работают выпускники и сколько получают?", 4);
+        Assert.Equal(["Какие партнёры у программы", "кем работают выпускники", "сколько получают"], parts);
+    }
+
+    [Fact]
     public void Sentences_are_split()
     {
         var parts = QuestionSplitter.Split("Какой срок обучения? Где проходит практика?", 4);

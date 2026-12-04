@@ -23,7 +23,11 @@ public sealed record RetrievalResult(
 /// <summary>Finds fragments for one question part and decides whether they actually answer it.</summary>
 public interface IRetriever
 {
-    Task<RetrievalResult> RetrieveAsync(string question, CancellationToken cancellationToken);
+    /// <param name="allowCompetitors">
+    /// Treat the question as one that may use competitor fragments even though this part names no other university
+    /// (a follow-up part of a compound question: «Чем ГУУ лучше МИСИС и сколько стоит там обучение?»).
+    /// </param>
+    Task<RetrievalResult> RetrieveAsync(string question, CancellationToken cancellationToken, bool allowCompetitors = false);
 }
 
 /// <summary>
@@ -43,7 +47,7 @@ public sealed class Retriever(
     IKnowledgeStore store,
     IOptions<SearchOptions> options) : IRetriever
 {
-    public async Task<RetrievalResult> RetrieveAsync(string question, CancellationToken cancellationToken)
+    public async Task<RetrievalResult> RetrieveAsync(string question, CancellationToken cancellationToken, bool allowCompetitors = false)
     {
         ArgumentNullException.ThrowIfNull(question);
         var index = knowledgeBase.Current;
@@ -54,7 +58,7 @@ public sealed class Retriever(
             return RetrievalResult.Empty(question);
         }
 
-        var competitorsAllowed = MentionsCompetitors(query, index);
+        var competitorsAllowed = allowCompetitors || MentionsCompetitors(query, index);
         var allowed = index.Chunks
             .Where(c => competitorsAllowed || c.Chunk.Entity != ContentEntity.Competitor)
             .ToList();
@@ -69,6 +73,11 @@ public sealed class Retriever(
             {
                 var df = allowed.Count(c => QueryAnalyzer.ContainsConcept(c.Stems, concept));
                 var weight = Math.Log(1 + (allowed.Count / (df + 0.5)));
+                if (!concept.FromDictionary && df == 0)
+                {
+                    weight *= settings.UnknownWordWeight; // probably a verb or filler, see SearchOptions.UnknownWordWeight
+                }
+
                 var generic = concept.IsGeneric || (double)df / allowed.Count >= settings.GenericConceptDocumentRatio;
                 return (Concept: concept, Weight: weight, Generic: generic && !concept.IsCompetitorTrigger);
             })
@@ -128,6 +137,7 @@ public sealed class Retriever(
             .Where(s => s.Coverage >= settings.RelevanceThreshold - 1e-9)
             .Take(settings.MaxChunksPerQuestionPart)
             .ToList();
+        relevant = CompleteConcepts(relevant, scored, keyConcepts.Select(k => k.Concept).ToList(), settings, index);
 
         var missing = keyConcepts
             .Where(k => !relevant.Any(r => QueryAnalyzer.ContainsConcept(index.ById[r.Chunk.Id].Stems, k.Concept)))
@@ -135,6 +145,42 @@ public sealed class Retriever(
             .ToList();
 
         return new RetrievalResult(question, relevant.Count > 0, relevant, bestCoverage, missing, competitorsAllowed);
+    }
+
+    /// <summary>
+    /// A question that lists several aspects without question words («форма обучения, срок и контакты приёмной комиссии»)
+    /// stays one part, and the best fragments may all cover the same aspect. For every key concept that none of the
+    /// chosen fragments contains, the best fragment that does is added right after the first one (at most
+    /// <see cref="SearchOptions.MaxConceptCompletions"/> extra fragments). Only runs when the part is already relevant.
+    /// </summary>
+    private static List<ScoredChunk> CompleteConcepts(
+        List<ScoredChunk> relevant, List<ScoredChunk> scored, List<QueryConcept> keyConcepts, SearchOptions settings, KnowledgeIndex index)
+    {
+        if (relevant.Count == 0 || settings.MaxConceptCompletions <= 0)
+        {
+            return relevant;
+        }
+
+        var result = new List<ScoredChunk>(relevant);
+        var added = 0;
+        foreach (var concept in keyConcepts)
+        {
+            if (added >= settings.MaxConceptCompletions ||
+                result.Any(r => QueryAnalyzer.ContainsConcept(index.ById[r.Chunk.Id].Stems, concept)))
+            {
+                continue;
+            }
+
+            var extra = scored.FirstOrDefault(c =>
+                result.All(r => r.Chunk.Id != c.Chunk.Id) && QueryAnalyzer.ContainsConcept(index.ById[c.Chunk.Id].Stems, concept));
+            if (extra is not null)
+            {
+                result.Insert(Math.Min(1 + added, result.Count), extra);
+                added++;
+            }
+        }
+
+        return result;
     }
 
     private static bool MentionsCompetitors(QueryAnalysis query, KnowledgeIndex index) =>

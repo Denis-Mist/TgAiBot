@@ -330,5 +330,90 @@
     "question": "Можно ли поступить на бюджетку?",
     "expect": "relevant",
     "mustCite": "docx:1"
+  },
+  {
+    "id": 47,
+    "category": "перефразированный",
+    "question": "Сколько нужно проучиться до диплома?",
+    "expect": "relevant",
+    "mustContainText": "4 года (очная форма)",
+    "mustCite": "docx:1"
+  },
+  {
+    "id": 48,
+    "category": "перефразированный",
+    "question": "Сколько лет придётся учиться?",
+    "expect": "relevant",
+    "mustContainText": "4 года (очная форма)",
+    "mustCite": "docx:1"
+  },
+  {
+    "id": 49,
+    "category": "перефразированный",
+    "question": "Куда трудоустраиваются после окончания?",
+    "expect": "relevant",
+    "mustContainText": "Менеджер-аналитик"
+  },
+  {
+    "id": 50,
+    "category": "перефразированный",
+    "question": "С кем сотрудничает кафедра?",
+    "expect": "relevant",
+    "mustContainText": "Ассоциация текстильщиков России"
+  },
+  {
+    "id": 51,
+    "category": "перефразированный",
+    "question": "Сколько раз в месяц ищут в Яндексе «Менеджмент организации»?",
+    "expect": "relevant",
+    "mustContainText": "244"
+  },
+  {
+    "id": 52,
+    "category": "перефразированный",
+    "question": "Как называется выпускающая кафедра?",
+    "expect": "relevant",
+    "mustContainText": "Кафедра управления промышленными организациями",
+    "mustCite": "docx:1"
+  },
+  {
+    "id": 53,
+    "category": "перефразированный",
+    "question": "Чему меня научат на программе?",
+    "expect": "relevant"
+  },
+  {
+    "id": 54,
+    "category": "перефразированный",
+    "question": "Что отличает вашу программу от других?",
+    "expect": "relevant"
+  },
+  {
+    "id": 56,
+    "category": "составной",
+    "question": "Расскажи про форму обучения, срок обучения и контакты приёмной комиссии",
+    "expect": "relevant",
+    "parts": 1,
+    "mustContainText": "(495) 371-00-55"
+  },
+  {
+    "id": 57,
+    "category": "составной",
+    "question": "Какие партнёры у программы, где практика, и кем работают выпускники и сколько получают?",
+    "expect": "relevant",
+    "parts": 4
+  },
+  {
+    "id": 58,
+    "category": "вне темы",
+    "question": "Какая погода в Москве?",
+    "expect": "absent"
+  },
+  {
+    "id": 59,
+    "category": "отсутствует",
+    "question": "Какой диплом выдают и какой минимальный балл по математике?",
+    "expect": "partial",
+    "parts": 2
   }
 ]

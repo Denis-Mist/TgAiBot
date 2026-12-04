@@ -614,6 +614,8 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.Contains("aliceai-llm/latest", footer, StringComparison.Ordinal);
         Assert.DoesNotContain("b1gsecretfolder", footer, StringComparison.Ordinal);
         Assert.Contains("Проверка ответа: пройдена", footer, StringComparison.Ordinal);
+        Assert.Contains("Источники ответа: «Буклет», страница 1", footer, StringComparison.Ordinal);
+        Assert.DoesNotContain("Буклет", sender.Messages[0].Text, StringComparison.Ordinal);
 
         // The other administrator did not switch it on.
         sender.Messages.Clear();

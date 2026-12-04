@@ -77,6 +77,9 @@ public sealed class AnswerTrace
     /// <summary>Best coverage of the local search (0..1) and the relevant / total question parts.</summary>
     public double? Relevance { get; set; }
 
+    /// <summary>Key concepts of the question that no relevant fragment confirms (e.g. «общежитие»).</summary>
+    public IReadOnlyList<string> MissingConcepts { get; set; } = [];
+
     public int Parts { get; set; }
 
     public int RelevantParts { get; set; }
@@ -100,8 +103,6 @@ public static class AnswerTexts
 {
     /// <summary>The canonical reply when the documents contain nothing on the question.</summary>
     public const string NoInformation = "В предоставленных документах нет информации по этому вопросу";
-
-    public const string SourcesHeader = "Источники:";
 
     public const string NotConfigured =
         "Языковая модель пока не подключена, поэтому привожу найденные фрагменты документов без обработки:";

@@ -8,6 +8,9 @@ public readonly record struct AnalyzedToken(string Surface, string Stem, bool Is
 /// <summary>Normalization, tokenization and stemming shared by indexing and querying.</summary>
 public static partial class TextAnalyzer
 {
+    private const int MaxShortPatternLength = 5;
+    private const int MaxShortPatternGrowth = 3;
+
     /// <summary>Lower case, "ё" → "е".</summary>
     public static string Normalize(string text) =>
         text.ToLowerInvariant().Replace('ё', 'е');
@@ -51,8 +54,10 @@ public static partial class TextAnalyzer
             return true;
         }
 
+        // A short pattern may only grow by a few letters: «форм» (форма) must not match «формирован» (формирование).
         return pattern.Length >= 4 && !char.IsDigit(pattern[0]) &&
-               candidate.StartsWith(pattern, StringComparison.Ordinal);
+               candidate.StartsWith(pattern, StringComparison.Ordinal) &&
+               (pattern.Length > MaxShortPatternLength || candidate.Length - pattern.Length <= MaxShortPatternGrowth);
     }
 
     [GeneratedRegex(@"[\p{L}\p{N}]+")]

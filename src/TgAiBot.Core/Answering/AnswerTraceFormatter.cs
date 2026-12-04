@@ -37,14 +37,19 @@ public static partial class AnswerTraceFormatter
             lines.Add($"Релевантность поиска: {Cost(relevance)} (частей вопроса с ответом {trace.RelevantParts} из {trace.Parts})");
         }
 
+        if (trace.MissingConcepts.Count > 0)
+        {
+            lines.Add("Не подтверждено документами: " + string.Join(", ", trace.MissingConcepts.Take(MaxSources)));
+        }
+
         if (trace.FoundSources.Count > 0)
         {
-            lines.Add("Найдено: " + Sources(trace.FoundSources));
+            lines.Add("Найдено поиском: " + Sources(trace.FoundSources));
         }
 
         if (trace.CitedSources.Count > 0)
         {
-            lines.Add("Цитирует: " + Sources(trace.CitedSources));
+            lines.Add("Источники ответа: " + Sources(trace.CitedSources));
         }
 
         lines.Add("Кэш ответов: " + (trace.FromCache ? "да" : "нет"));

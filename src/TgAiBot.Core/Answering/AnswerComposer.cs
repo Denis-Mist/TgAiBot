@@ -4,8 +4,9 @@ using System.Text.RegularExpressions;
 namespace TgAiBot.Core.Answering;
 
 /// <summary>
-/// Final formatting: fragment numbers are replaced by source numbers (one per slide/page) and the list of sources is
-/// appended. Also formats the verbatim-fragments fallback.
+/// Final formatting of the text a <b>regular user</b> sees: the fragment markers («[3]») and any list of sources are
+/// removed — sources are tracked internally (see <see cref="GroundingResult.CitedNumbers"/>) and shown only in the
+/// admin service information. Also formats the verbatim-fragments fallback (without document/slide names).
 /// </summary>
 public static partial class AnswerComposer
 {
@@ -13,46 +14,13 @@ public static partial class AnswerComposer
     {
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(fragments);
-        var byNumber = fragments.ToDictionary(f => f.Number);
-        var sources = new List<string>();
-
-        var text = MarkerRegex().Replace(answer, match =>
-        {
-            var numbers = match.Groups[1].Value
-                .Split([',', ' '], StringSplitOptions.RemoveEmptyEntries)
-                .Select(n => int.Parse(n, System.Globalization.CultureInfo.InvariantCulture))
-                .Where(byNumber.ContainsKey)
-                .Select(n =>
-                {
-                    var source = byNumber[n].Chunk.Location.ToDisplayString();
-                    var index = sources.IndexOf(source);
-                    if (index < 0)
-                    {
-                        sources.Add(source);
-                        index = sources.Count - 1;
-                    }
-
-                    return index + 1;
-                })
-                .Distinct()
-                .Order()
-                .ToList();
-            return numbers.Count == 0 ? string.Empty : "[" + string.Join(", ", numbers) + "]";
-        });
-        text = DuplicateMarkerRegex().Replace(text, "$1");
-
-        if (sources.Count == 0)
-        {
-            return text;
-        }
-
-        var builder = new StringBuilder(text.TrimEnd()).AppendLine().AppendLine().AppendLine(AnswerTexts.SourcesHeader);
-        for (var i = 0; i < sources.Count; i++)
-        {
-            builder.Append('[').Append(i + 1).Append("] ").AppendLine(sources[i]);
-        }
-
-        return builder.ToString().TrimEnd();
+        var text = SourcesBlockRegex().Replace(answer, string.Empty);
+        text = MarkerRegex().Replace(text, string.Empty);
+        text = SourceMentionRegex().Replace(text, string.Empty);
+        text = SpaceBeforePunctuationRegex().Replace(text, "$1");
+        text = DoubleSpaceRegex().Replace(text, " ");
+        text = TrailingSpaceRegex().Replace(text, string.Empty);
+        return text.Trim();
     }
 
     public static string ComposeFragments(
@@ -63,9 +31,7 @@ public static partial class AnswerComposer
         var builder = new StringBuilder(header).AppendLine();
         foreach (var fragment in fragments.Take(maxFragments))
         {
-            builder.AppendLine()
-                .Append('—').Append(' ').Append(fragment.Chunk.Location.ToDisplayString()).AppendLine(":")
-                .AppendLine(Shorten(fragment.Chunk.Text, maxChars));
+            builder.AppendLine().Append("— ").AppendLine(Shorten(WithoutDocumentTitle(fragment.Chunk.Text), maxChars));
         }
 
         foreach (var part in missingParts)
@@ -74,6 +40,18 @@ public static partial class AnswerComposer
         }
 
         return builder.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// Indexed fragments start with a section path «Документ > Раздел:». The document name is a source, not an answer:
+    /// it is cut off here so that users do not see it.
+    /// </summary>
+    private static string WithoutDocumentTitle(string text)
+    {
+        var lineEnd = text.IndexOf('\n', StringComparison.Ordinal);
+        var firstLine = lineEnd < 0 ? text : text[..lineEnd];
+        var separator = firstLine.IndexOf(" > ", StringComparison.Ordinal);
+        return separator < 0 ? text : text[(separator + 3)..];
     }
 
     private static string Shorten(string text, int maxChars)
@@ -87,9 +65,23 @@ public static partial class AnswerComposer
         return text[..(cut > maxChars / 2 ? cut : maxChars)].TrimEnd() + "…";
     }
 
-    [GeneratedRegex(@"\[(\d+(?:, ?\d+)*)\]")]
+    [GeneratedRegex(@"[ \t]*\[\s*\d+(?:\s*[,;]\s*\d+)*\s*\]")]
     private static partial Regex MarkerRegex();
 
-    [GeneratedRegex(@"(\[\d+(?:, \d+)*\])(?:\s*\1)+")]
-    private static partial Regex DuplicateMarkerRegex();
+    /// <summary>A trailing «Источники: …» block the model wrote despite the prompt.</summary>
+    [GeneratedRegex(@"(?:\r?\n)+\s*Источники?\s*:.*$", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex SourcesBlockRegex();
+
+    /// <summary>Parenthesised references like «(слайд 3)», «(см. страницу 2)», «(«буклет.docx», стр. 1)».</summary>
+    [GeneratedRegex(@"[ \t]*\((?:см\.\s*)?(?:(?:слайд\w*|страниц\w*|стр\.)\s*№?\s*\d|[^()]*?«[^»]+\.(?:pptx|docx|pdf|md)»)[^()]*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex SourceMentionRegex();
+
+    [GeneratedRegex(@"[ \t]+([.,;:!?»)])")]
+    private static partial Regex SpaceBeforePunctuationRegex();
+
+    [GeneratedRegex(@"(?<=\S)[ \t]{2,}")]
+    private static partial Regex DoubleSpaceRegex();
+
+    [GeneratedRegex(@"[ \t]+(?=\r?\n|$)")]
+    private static partial Regex TrailingSpaceRegex();
 }
