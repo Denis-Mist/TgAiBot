@@ -65,8 +65,12 @@ public class AnswerServiceTraceTests(KnowledgeBaseFixture fixture) : IClassFixtu
         Assert.True(second.FromCache);
         Assert.True(second.Trace!.FromCache);
         Assert.False(second.Trace.ModelCalled);
-        Assert.Equal(0, second.Trace.CostRub);
-        Assert.Contains("ответ из кэша", string.Join("\n", AnswerTraceFormatter.Lines(second.Trace, second.Kind)), StringComparison.Ordinal);
+        Assert.Equal(1000, second.Trace.InputTokens);
+        Assert.Equal(800, second.Trace.CachedTokens);
+        Assert.Equal(50, second.Trace.OutputTokens);
+        Assert.Equal((1000 * 0.5 + 50 * 1.2) / 1000, second.Trace.CostRub, 6);
+        var tokens = AnswerTraceFormatter.TokensLine(second.Trace);
+        Assert.StartsWith("Токены: 0 — ответ из кэша (исходно вход 1000 (из кэша 800) · выход 50 · стоимость ≈ 0,56 ₽)", tokens, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -79,7 +83,8 @@ public class AnswerServiceTraceTests(KnowledgeBaseFixture fixture) : IClassFixtu
         Assert.False(result.Trace!.ModelCalled);
         Assert.Equal(0, result.Trace.FragmentsSent);
         Assert.Equal("не выполнялась", result.Trace.Verification);
-        Assert.Contains("модель не вызывалась", string.Join("\n", AnswerTraceFormatter.Lines(result.Trace, result.Kind)), StringComparison.Ordinal);
+        Assert.Equal("в документах не найдено", result.Trace.SkipReason);
+        Assert.Equal("Токены: 0 — модель не вызывалась (в документах не найдено)", AnswerTraceFormatter.TokensLine(result.Trace));
     }
 
     [Fact]
@@ -92,6 +97,8 @@ public class AnswerServiceTraceTests(KnowledgeBaseFixture fixture) : IClassFixtu
         Assert.Equal(AnswerKind.Fragments, result.Kind);
         Assert.Equal(fixture.Provider.Current.Chunks.Count, trace.FragmentsSent);
         Assert.StartsWith("отклонён: number '999'", trace.Verification, StringComparison.Ordinal);
+        Assert.Equal(1000, trace.InputTokens);
+        Assert.Contains("вход 1000 (из кэша 800) · выход 50", AnswerTraceFormatter.TokensLine(trace), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -102,6 +109,7 @@ public class AnswerServiceTraceTests(KnowledgeBaseFixture fixture) : IClassFixtu
 
         Assert.StartsWith("Timeout", result.Trace!.Error, StringComparison.Ordinal);
         Assert.Contains("Ошибка модели: Timeout", string.Join("\n", AnswerTraceFormatter.Lines(result.Trace, result.Kind)), StringComparison.Ordinal);
+        Assert.Equal("Токены: 0 — модель не ответила (Timeout)", AnswerTraceFormatter.TokensLine(result.Trace));
     }
 
     [Fact]

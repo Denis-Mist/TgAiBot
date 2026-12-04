@@ -12,7 +12,7 @@ namespace TgAiBot.Host.Telegram;
 public interface ITelegramSender
 {
     /// <summary>Sends plain text; <paramref name="markup"/> is attached to the last part of a split message.</summary>
-    Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null);
+    Task<int?> SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null);
 
     /// <summary>Sends a UI screen as HTML (the caller escapes dynamic values); returns the message id, or null when not delivered.</summary>
     Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken);
@@ -45,17 +45,21 @@ public sealed partial class TelegramSender(
     public const int MaxMessageLength = 4096;
     private const int MaxRetryAfterSeconds = 30;
 
-    public async Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
+    public async Task<int?> SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
     {
         var parts = Split(text, MaxMessageLength);
+        int? lastId = null;
         for (var i = 0; i < parts.Count; i++)
         {
             var partMarkup = i == parts.Count - 1 ? markup : null;
-            if (!await TrySendAsync(chatId, parts[i], partMarkup, retry: true, cancellationToken).ConfigureAwait(false))
+            lastId = await TrySendAsync(chatId, parts[i], partMarkup, retry: true, cancellationToken).ConfigureAwait(false);
+            if (lastId is null)
             {
-                return;
+                return null;
             }
         }
+
+        return lastId;
     }
 
     public async Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken)
@@ -179,12 +183,11 @@ public sealed partial class TelegramSender(
         await bot.DownloadFile(file.FilePath, destination, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<bool> TrySendAsync(long chatId, string text, ReplyMarkup? markup, bool retry, CancellationToken cancellationToken)
+    private async Task<int?> TrySendAsync(long chatId, string text, ReplyMarkup? markup, bool retry, CancellationToken cancellationToken)
     {
         try
         {
-            await bot.SendMessage(chatId, text, replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return true;
+            return (await bot.SendMessage(chatId, text, replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false)).Id;
         }
         catch (ApiRequestException ex) when (ex.ErrorCode == 429 && retry)
         {
@@ -196,12 +199,12 @@ public sealed partial class TelegramSender(
         catch (ApiRequestException ex) when (ex.ErrorCode == 403)
         {
             LogBlocked(logger, chatId);
-            return false;
+            return null;
         }
         catch (RequestException ex)
         {
             LogSendFailed(logger, (ex as ApiRequestException)?.ErrorCode ?? 0, Mask(ex.Message));
-            return false;
+            return null;
         }
     }
 

@@ -73,6 +73,9 @@ public sealed partial class MessageProcessor : IDisposable
 
     /// <summary>The last menu/screen message per chat: replaced (old one deleted) when the next menu is shown. In memory: after a restart the old screens simply stay.</summary>
     private readonly ConcurrentDictionary<long, int> _menus = new();
+
+    /// <summary>The last message in the chat that carried the persistent reply keyboard. Never deleted unless a new message re-attaches the keyboard.</summary>
+    private readonly ConcurrentDictionary<long, int> _keyboards = new();
     private readonly PartitionedRateLimiter<long> _userLimiter;
     private readonly SemaphoreSlim _concurrency;
 
@@ -105,14 +108,14 @@ public sealed partial class MessageProcessor : IDisposable
         var isAdmin = _admin.IsAdmin(message.UserId);
         if (message.Document is { } document)
         {
-            await HandleDocumentAsync(message.ChatId, isAdmin, document, cancellationToken).ConfigureAwait(false);
+            await HandleDocumentAsync(message.ChatId, message.UserId, isAdmin, document, cancellationToken).ConfigureAwait(false);
             return;
         }
 
         var text = message.Text?.Trim();
         if (string.IsNullOrEmpty(text))
         {
-            await _sender.SendTextAsync(message.ChatId, NonTextText, cancellationToken).ConfigureAwait(false);
+            await SendWithKeyboardAsync(message.ChatId, message.UserId, NonTextText, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -166,7 +169,7 @@ public sealed partial class MessageProcessor : IDisposable
             var question = "❓ " + AdminPanel.H(_faq[index]);
             if (callback.MessageId <= 0 || !await _sender.EditHtmlAsync(callback.ChatId, callback.MessageId, question, null, cancellationToken).ConfigureAwait(false))
             {
-                await _sender.SendHtmlAsync(callback.ChatId, question, null, cancellationToken).ConfigureAwait(false);
+                await SendWithKeyboardAsync(callback.ChatId, callback.UserId, question, cancellationToken, html: true).ConfigureAwait(false);
             }
 
             await AnswerQuestionAsync(callback.ChatId, callback.UserId, _faq[index], cancellationToken).ConfigureAwait(false);
@@ -213,12 +216,17 @@ public sealed partial class MessageProcessor : IDisposable
         }
     }
 
+    private ReplyKeyboardMarkup Keyboard(long userId) => Menus.MainKeyboard(_admin.IsAdmin(userId));
+
     /// <summary>
     /// Shows a screen after a reply-keyboard button or a command: the user's own message and the previous menu message
     /// of the chat are deleted (Telegram refuses after 48 hours — then they simply stay), then the new screen is sent.
+    /// A message that last set the reply keyboard is kept unless this screen re-attaches that keyboard
+    /// (a message can carry either a reply keyboard or inline buttons, not both).
     /// </summary>
     private async Task ShowMenuAsync(IncomingMessage message, string html, ReplyMarkup? markup, CancellationToken cancellationToken)
     {
+        markup ??= Keyboard(message.UserId);
         if (message.MessageId > 0)
         {
             await _sender.DeleteMessageAsync(message.ChatId, message.MessageId, cancellationToken).ConfigureAwait(false);
@@ -226,12 +234,46 @@ public sealed partial class MessageProcessor : IDisposable
 
         if (_menus.TryRemove(message.ChatId, out var previous))
         {
-            await _sender.DeleteMessageAsync(message.ChatId, previous, cancellationToken).ConfigureAwait(false);
+            await DeleteMenuAsync(message.ChatId, previous, replacementHasReplyKeyboard: markup is ReplyKeyboardMarkup, cancellationToken).ConfigureAwait(false);
         }
 
         if (await _sender.SendHtmlAsync(message.ChatId, html, markup, cancellationToken).ConfigureAwait(false) is { } id)
         {
             _menus[message.ChatId] = id;
+            RememberKeyboard(message.ChatId, id, markup);
+        }
+    }
+
+    /// <summary>Sends a plain (or HTML) message with the persistent reply keyboard and remembers it as the keyboard holder.</summary>
+    private async Task SendWithKeyboardAsync(long chatId, long userId, string text, CancellationToken cancellationToken, bool html = false)
+    {
+        var keyboard = Keyboard(userId);
+        var id = html
+            ? await _sender.SendHtmlAsync(chatId, text, keyboard, cancellationToken).ConfigureAwait(false)
+            : await _sender.SendTextAsync(chatId, text, cancellationToken, keyboard).ConfigureAwait(false);
+        RememberKeyboard(chatId, id, keyboard);
+    }
+
+    private void RememberKeyboard(long chatId, int? messageId, ReplyMarkup? markup)
+    {
+        if (messageId is { } id && markup is ReplyKeyboardMarkup)
+        {
+            _keyboards[chatId] = id;
+        }
+    }
+
+    /// <summary>Deletes a previous bot menu, but not the message that holds the reply keyboard unless a replacement re-attaches it.</summary>
+    private async Task DeleteMenuAsync(long chatId, int messageId, bool replacementHasReplyKeyboard, CancellationToken cancellationToken)
+    {
+        if (!replacementHasReplyKeyboard && _keyboards.TryGetValue(chatId, out var keyboard) && keyboard == messageId)
+        {
+            return;
+        }
+
+        await _sender.DeleteMessageAsync(chatId, messageId, cancellationToken).ConfigureAwait(false);
+        if (_keyboards.TryGetValue(chatId, out var held) && held == messageId)
+        {
+            _keyboards.TryRemove(chatId, out _);
         }
     }
 
@@ -246,7 +288,7 @@ public sealed partial class MessageProcessor : IDisposable
                 return;
             }
 
-            await _sender.DeleteMessageAsync(callback.ChatId, callback.MessageId, cancellationToken).ConfigureAwait(false);
+            await DeleteMenuAsync(callback.ChatId, callback.MessageId, replacementHasReplyKeyboard: false, cancellationToken).ConfigureAwait(false);
         }
 
         if (await _sender.SendHtmlAsync(callback.ChatId, html, markup, cancellationToken).ConfigureAwait(false) is { } id)
@@ -260,7 +302,7 @@ public sealed partial class MessageProcessor : IDisposable
         _menus.TryRemove(callback.ChatId, out _);
         if (callback.MessageId > 0)
         {
-            await _sender.DeleteMessageAsync(callback.ChatId, callback.MessageId, cancellationToken).ConfigureAwait(false);
+            await DeleteMenuAsync(callback.ChatId, callback.MessageId, replacementHasReplyKeyboard: false, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -292,7 +334,7 @@ public sealed partial class MessageProcessor : IDisposable
     {
         if (!isAdmin)
         {
-            await _sender.SendTextAsync(message.ChatId, AdminPanel.AccessDenied, cancellationToken).ConfigureAwait(false);
+            await SendWithKeyboardAsync(message.ChatId, message.UserId, AdminPanel.AccessDenied, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -300,11 +342,11 @@ public sealed partial class MessageProcessor : IDisposable
         await ShowMenuAsync(message, menu.Text, menu.Markup, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task HandleDocumentAsync(long chatId, bool isAdmin, IncomingDocument document, CancellationToken cancellationToken)
+    private async Task HandleDocumentAsync(long chatId, long userId, bool isAdmin, IncomingDocument document, CancellationToken cancellationToken)
     {
         if (!isAdmin)
         {
-            await _sender.SendTextAsync(chatId, NonTextText, cancellationToken).ConfigureAwait(false);
+            await SendWithKeyboardAsync(chatId, userId, NonTextText, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -341,7 +383,14 @@ public sealed partial class MessageProcessor : IDisposable
         if (progressId is not { } messageId ||
             !await _sender.EditHtmlAsync(chatId, messageId, text, markup, CancellationToken.None).ConfigureAwait(false))
         {
-            await _sender.SendHtmlAsync(chatId, text, markup, CancellationToken.None).ConfigureAwait(false);
+            if (markup is null)
+            {
+                await SendWithKeyboardAsync(chatId, userId, text, CancellationToken.None, html: true).ConfigureAwait(false);
+            }
+            else
+            {
+                await _sender.SendHtmlAsync(chatId, text, markup, CancellationToken.None).ConfigureAwait(false);
+            }
         }
     }
 
@@ -351,13 +400,13 @@ public sealed partial class MessageProcessor : IDisposable
         using var lease = _userLimiter.AttemptAcquire(message.UserId);
         if (!lease.IsAcquired)
         {
-            await _sender.SendTextAsync(message.ChatId, RateLimitedText, cancellationToken).ConfigureAwait(false);
+            await SendWithKeyboardAsync(message.ChatId, message.UserId, RateLimitedText, cancellationToken).ConfigureAwait(false);
             return;
         }
 
         if (!_activeUsers.TryAdd(message.UserId, 0))
         {
-            await _sender.SendTextAsync(message.ChatId, BusyText, cancellationToken).ConfigureAwait(false);
+            await SendWithKeyboardAsync(message.ChatId, message.UserId, BusyText, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -379,16 +428,16 @@ public sealed partial class MessageProcessor : IDisposable
             var reply = answer.Kind == AnswerKind.KnowledgeBaseEmpty && _admin.IsAdmin(message.UserId)
                 ? answer.Text + "\n\n" + AdminPanel.EmptyKnowledgeBaseHint
                 : answer.Text;
-            await _sender.SendTextAsync(message.ChatId, reply, cancellationToken).ConfigureAwait(false);
+            await SendWithKeyboardAsync(message.ChatId, message.UserId, reply, cancellationToken).ConfigureAwait(false);
             if (answer.Trace is { } trace && await _admin.IsServiceInfoEnabledAsync(message.UserId, cancellationToken).ConfigureAwait(false))
             {
-                await _sender.SendHtmlAsync(message.ChatId, ServiceInfoHtml(trace, answer.Kind), null, cancellationToken).ConfigureAwait(false);
+                await SendWithKeyboardAsync(message.ChatId, message.UserId, ServiceInfoHtml(trace, answer.Kind), cancellationToken, html: true).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             LogFailed(_logger, ex.GetType().Name, ex.Message);
-            await _sender.SendTextAsync(message.ChatId, ErrorText, CancellationToken.None).ConfigureAwait(false);
+            await SendWithKeyboardAsync(message.ChatId, message.UserId, ErrorText, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -396,11 +445,16 @@ public sealed partial class MessageProcessor : IDisposable
         }
     }
 
-    /// <summary>The admin-only service footer: a separate message with an expandable quote.</summary>
-    internal static string ServiceInfoHtml(AnswerTrace trace, AnswerKind kind) =>
-        "<blockquote expandable>🛠 <b>Служебная информация</b>\n" +
-        string.Join("\n", AnswerTraceFormatter.Lines(trace, kind).Select(AdminPanel.H)) +
-        "</blockquote>";
+    /// <summary>
+    /// Admin-only service footer. Telegram collapses an expandable blockquote to the first three lines,
+    /// so the tokens line (the reason this footer exists) is placed above the quote and is always visible.
+    /// </summary>
+    internal static string ServiceInfoHtml(AnswerTrace trace, AnswerKind kind)
+    {
+        var lines = AnswerTraceFormatter.Lines(trace, kind);
+        return "🛠 <b>Служебная информация</b>\n" + AdminPanel.H(lines[0]) +
+               "\n<blockquote expandable>" + string.Join("\n", lines.Skip(1).Select(AdminPanel.H)) + "</blockquote>";
+    }
 
     private static string CommandName(string text)
     {

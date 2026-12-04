@@ -93,9 +93,8 @@ public sealed partial class AnswerService(
         trace.Route = "модель, вся база";
         trace.FragmentsSent = full.Fragments.Count;
         var cacheKey = CacheKey(AnswerMode.Full, question);
-        if (TryGetCached(cacheKey) is { } cached)
+        if (TryGetCached(cacheKey, trace) is { } cached)
         {
-            trace.Verification = "пройдена (ответ из кэша)";
             return cached;
         }
 
@@ -114,7 +113,7 @@ public sealed partial class AnswerService(
         }
 
         MarkVerified(trace, grounding, full.Fragments);
-        return Store(cacheKey, AnswerComposer.Compose(grounding.Text, full.Fragments));
+        return Store(cacheKey, AnswerComposer.Compose(grounding.Text, full.Fragments), trace);
     }
 
     private async Task<AnswerResult> AnswerWithSearchAsync(string question, AnswerMode mode, AnswerTrace trace, CancellationToken cancellationToken)
@@ -123,6 +122,7 @@ public sealed partial class AnswerService(
         if (parts.All(p => !p.IsRelevant))
         {
             trace.Route = "без модели: в документах не найдено";
+            trace.SkipReason = "в документах не найдено";
             return new AnswerResult(AnswerTexts.NoInformation + ".", AnswerKind.NoInformation);
         }
 
@@ -131,15 +131,15 @@ public sealed partial class AnswerService(
         if (!ai.IsConfigured)
         {
             trace.Route = "без модели: модель не подключена";
+            trace.SkipReason = "модель не подключена";
             return Fallback(AnswerTexts.NotConfigured, fragments, missingParts);
         }
 
         trace.Route = "модель, найденные фрагменты";
         trace.FragmentsSent = fragments.Count;
         var cacheKey = CacheKey(mode, question);
-        if (TryGetCached(cacheKey) is { } cached)
+        if (TryGetCached(cacheKey, trace) is { } cached)
         {
-            trace.Verification = "пройдена (ответ из кэша)";
             return cached;
         }
 
@@ -170,7 +170,7 @@ public sealed partial class AnswerService(
             text = builder.ToString();
         }
 
-        return Store(cacheKey, AnswerComposer.Compose(text, fragments));
+        return Store(cacheKey, AnswerComposer.Compose(text, fragments), trace);
     }
 
     private static void MarkVerified(AnswerTrace trace, GroundingResult grounding, IReadOnlyList<ContextFragment> fragments)
@@ -273,16 +273,36 @@ public sealed partial class AnswerService(
             : (full.Value.Fragments, full.Value.Prompt);
     }
 
-    private AnswerResult? TryGetCached(string key) =>
-        _answering.CacheEnabled && cache.TryGetValue(key, out string? cached) && cached is not null
-            ? new AnswerResult(cached, AnswerKind.Generated, FromCache: true)
-            : null;
+    private sealed record CachedAnswer(
+        string Text, int? InputTokens, int? CachedTokens, int? OutputTokens, int? ReasoningTokens,
+        double CostRub, IReadOnlyList<string> CitedSources);
 
-    private AnswerResult Store(string key, string answer)
+    private AnswerResult? TryGetCached(string key, AnswerTrace trace)
+    {
+        if (!_answering.CacheEnabled || !cache.TryGetValue(key, out CachedAnswer? cached) || cached is null)
+        {
+            return null;
+        }
+
+        trace.FromCache = true;
+        trace.Verification = "пройдена (ответ из кэша)";
+        trace.SkipReason = "ответ из кэша";
+        trace.InputTokens = cached.InputTokens;
+        trace.CachedTokens = cached.CachedTokens;
+        trace.OutputTokens = cached.OutputTokens;
+        trace.ReasoningTokens = cached.ReasoningTokens;
+        trace.CostRub = cached.CostRub;
+        trace.CitedSources = cached.CitedSources;
+        return new AnswerResult(cached.Text, AnswerKind.Generated, FromCache: true);
+    }
+
+    private AnswerResult Store(string key, string answer, AnswerTrace trace)
     {
         if (_answering.CacheEnabled)
         {
-            cache.Set(key, answer, TimeSpan.FromMinutes(_answering.CacheTtlMinutes));
+            cache.Set(key, new CachedAnswer(
+                answer, trace.InputTokens, trace.CachedTokens, trace.OutputTokens, trace.ReasoningTokens,
+                trace.CostRub, trace.CitedSources), TimeSpan.FromMinutes(_answering.CacheTtlMinutes));
         }
 
         return new AnswerResult(answer, AnswerKind.Generated);

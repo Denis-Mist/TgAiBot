@@ -83,6 +83,10 @@ public sealed class AnswerTrace
 
     public bool FromCache { get; set; }
 
+    /// <summary>Why the model was not called (shown in the tokens line), e.g. «в документах не найдено».</summary>
+    public string? SkipReason { get; set; }
+
+
     /// <summary>«пройдена», «отклонён: …», «не выполнялась».</summary>
     public string Verification { get; set; } = "не выполнялась";
 

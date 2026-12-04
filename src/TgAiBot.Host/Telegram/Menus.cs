@@ -30,7 +30,13 @@ public static class Menus
             rows.Add([AdminButton]);
         }
 
-        return new ReplyKeyboardMarkup(rows) { ResizeKeyboard = true, IsPersistent = true, InputFieldPlaceholder = "Напишите вопрос о программе" };
+        return new ReplyKeyboardMarkup(rows)
+        {
+            ResizeKeyboard = true,
+            IsPersistent = true,
+            OneTimeKeyboard = false,
+            InputFieldPlaceholder = "Напишите вопрос о программе",
+        };
     }
 
     public const string HomeText = "🏠 <b>Главное меню</b>\n\nВыберите действие или просто напишите вопрос о программе.";

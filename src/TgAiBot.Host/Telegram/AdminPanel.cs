@@ -61,8 +61,17 @@ public sealed partial class AdminPanel(
     public const string HomeButton = "🏠 Главное меню";
     public const string HomeCallback = "nav:home";
 
-    /// <summary>HTML-escapes a dynamic value (file names, error messages) for the HTML parse mode.</summary>
-    internal static string H(string? text) => WebUtility.HtmlEncode(text ?? string.Empty);
+    /// <summary>
+    /// Escapes a dynamic value for Telegram HTML. Only &lt;, &gt;, &amp; and &quot; are encoded:
+    /// <see cref="WebUtility.HtmlEncode"/> also turns «·» into &amp;#183; and emoji into numeric
+    /// entities, which is unnecessary and made the tokens line harder to match and to read.
+    /// </summary>
+    internal static string H(string? text) =>
+        (text ?? string.Empty)
+            .Replace("&", "&amp;", StringComparison.Ordinal)
+            .Replace("<", "&lt;", StringComparison.Ordinal)
+            .Replace(">", "&gt;", StringComparison.Ordinal)
+            .Replace("\"", "&quot;", StringComparison.Ordinal);
 
     /// <summary>«⬅️ Назад» (to <paramref name="target"/>) and «🏠 Главное меню» — present on every inline screen.</summary>
     private static InlineKeyboardMarkup Back(string target = "adm:menu") => new(

@@ -80,15 +80,17 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
             return Task.FromResult(true);
         }
 
-        public Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
+        public Task<int?> SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
         {
+            int id;
             lock (Messages)
             {
+                id = _nextId++;
                 Messages.Add((chatId, text));
                 Markups.Add(markup);
             }
 
-            return Task.CompletedTask;
+            return Task.FromResult<int?>(id);
         }
 
         public Task AnswerCallbackAsync(string callbackId, string? text, CancellationToken cancellationToken)
@@ -153,10 +155,8 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         await processor.ProcessAsync(new IncomingMessage(1, 2, "/start"), TestContext.Current.CancellationToken);
         await processor.ProcessAsync(new IncomingMessage(1, AdminId, "/start"), TestContext.Current.CancellationToken);
 
-        var user = Assert.IsType<ReplyKeyboardMarkup>(sender.Markups[0]);
-        var admin = Assert.IsType<ReplyKeyboardMarkup>(sender.Markups[1]);
-        Assert.DoesNotContain(user.Keyboard.SelectMany(r => r), b => b.Text == Menus.AdminButton);
-        Assert.Contains(admin.Keyboard.SelectMany(r => r), b => b.Text == Menus.AdminButton);
+        AssertPersistentKeyboard(sender.Markups[0], admin: false);
+        AssertPersistentKeyboard(sender.Markups[1], admin: true);
     }
 
     [Fact]
@@ -608,10 +608,9 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.Equal(2, sender.Messages.Count);
         Assert.Equal("Срок обучения — 4 года.", sender.Messages[0].Text);
         var footer = sender.Messages[1].Text;
-        Assert.StartsWith("<blockquote expandable>🛠 <b>Служебная информация</b>", footer, StringComparison.Ordinal);
-        Assert.Contains("вход 580", footer, StringComparison.Ordinal);
-        Assert.Contains("выход 32", footer, StringComparison.Ordinal);
-        Assert.Contains("≈0.33 ₽", footer, StringComparison.Ordinal);
+        Assert.StartsWith("🛠 <b>Служебная информация</b>\nТокены: вход 580 (из кэша 0) · выход 32 · стоимость ≈ 0,33 ₽\n<blockquote expandable>", footer, StringComparison.Ordinal);
+        Assert.DoesNotContain("<blockquote expandable>Токены:", footer, StringComparison.Ordinal);
+        Assert.Contains("вход 580 (из кэша 0) · выход 32 · стоимость ≈ 0,33 ₽", footer, StringComparison.Ordinal);
         Assert.Contains("aliceai-llm/latest", footer, StringComparison.Ordinal);
         Assert.DoesNotContain("b1gsecretfolder", footer, StringComparison.Ordinal);
         Assert.Contains("Проверка ответа: пройдена", footer, StringComparison.Ordinal);
@@ -709,5 +708,77 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         await processor.ProcessAsync(new IncomingMessage(1, 2, "Какой срок обучения?"), ct);
         Assert.Equal("ответ: Какой срок обучения?", Assert.Single(sender.Messages).Text);
         Assert.DoesNotContain(sender.Messages, m => m.Text.Contains("Служебная", StringComparison.Ordinal));
+    }
+
+    private static void AssertPersistentKeyboard(ReplyMarkup? markup, bool admin)
+    {
+        var keyboard = Assert.IsType<ReplyKeyboardMarkup>(markup);
+        Assert.True(keyboard.IsPersistent);
+        Assert.True(keyboard.ResizeKeyboard);
+        Assert.False(keyboard.OneTimeKeyboard);
+        var texts = keyboard.Keyboard.SelectMany(r => r).Select(b => b.Text).ToList();
+        Assert.Contains(Menus.AskButton, texts);
+        if (admin)
+        {
+            Assert.Contains(Menus.AdminButton, texts);
+        }
+        else
+        {
+            Assert.DoesNotContain(Menus.AdminButton, texts);
+        }
+    }
+
+    [Fact]
+    public async Task Answers_re_attach_the_persistent_reply_keyboard_for_the_user_role()
+    {
+        var sender = new RecordingSender();
+        var answers = new StubAnswers(_ => Task.FromResult(new AnswerResult("Срок обучения — 4 года.", AnswerKind.Generated)));
+        using var processor = Create(answers, sender);
+        var ct = TestContext.Current.CancellationToken;
+
+        await processor.ProcessAsync(new IncomingMessage(1, 2, "Какой срок?"), ct);
+        AssertPersistentKeyboard(Assert.Single(sender.Markups), admin: false);
+
+        sender.Markups.Clear();
+        sender.Messages.Clear();
+        await processor.ProcessAsync(new IncomingMessage(2, AdminId, "Какой срок?"), ct);
+        AssertPersistentKeyboard(Assert.Single(sender.Markups), admin: true);
+    }
+
+    [Fact]
+    public async Task Ask_prompt_re_attaches_the_keyboard_and_may_replace_the_previous_holder()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+        var ct = TestContext.Current.CancellationToken;
+
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "/start", MessageId: 9), ct);
+        var startId = sender.Sent[0].MessageId;
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, Menus.AskButton, MessageId: 10), ct);
+
+        Assert.Equal(Menus.AskText, sender.Messages[^1].Text);
+        AssertPersistentKeyboard(sender.Markups[^1], admin: true);
+        Assert.Contains(9, sender.Deleted);
+        Assert.Contains(startId, sender.Deleted);
+        Assert.Contains(10, sender.Deleted);
+    }
+
+    [Fact]
+    public async Task Opening_an_inline_menu_does_not_drop_the_reply_keyboard_holder()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+        var ct = TestContext.Current.CancellationToken;
+
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "/start", MessageId: 9), ct);
+        var startId = sender.Sent[0].MessageId;
+        sender.Deleted.Clear();
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, Menus.FaqButton, MessageId: 10), ct);
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, Menus.AdminButton, MessageId: 11), ct);
+
+        Assert.Contains(10, sender.Deleted);
+        Assert.Contains(11, sender.Deleted);
+        Assert.DoesNotContain(startId, sender.Deleted);
+        Assert.IsType<InlineKeyboardMarkup>(sender.Markups[^1]);
     }
 }
