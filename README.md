@@ -245,7 +245,53 @@ dotnet run --project src/TgAiBot.Host -- export-md out/ file.docx  # DOCX/PPTX/P
 не больше `Telegram:MaxConcurrentRequests` одновременных обращений к модели. Длинные ответы делятся
 на сообщения по 4096 символов.
 
-## Публикация на сервер
+## Деплой через Docker
+
+Для сервера нужны только Docker и Git. Образ собирается из `Dockerfile` (SDK → ASP.NET runtime, пользователь без root,
+ICU для русского текста, healthcheck на `/health`), конфигурация — в `docker-compose.yml`.
+
+```bash
+# 1. Установить Docker (Ubuntu/Debian): https://docs.docker.com/engine/install/  — плагин compose входит в комплект
+curl -fsSL https://get.docker.com | sh
+
+# 2. Забрать код и настроить секреты
+git clone https://github.com/Denis-Mist/TgAiBot.git && cd TgAiBot
+cp .env.example .env
+nano .env            # TELEGRAM_BOT_TOKEN, ADMIN_TELEGRAM_IDS, YANDEX_API_KEY, YANDEX_FOLDER_ID, биллинг, бюджет
+
+# 3. Запустить
+docker compose up -d --build
+
+# Логи и состояние
+docker compose logs -f tgaibot
+docker compose ps                      # статус healthy — бот поднялся
+curl http://127.0.0.1:5088/health      # {"status":"ok",...}
+
+# Обновление
+git pull && docker compose up -d --build
+
+# Остановка
+docker compose down                    # данные в томе сохраняются
+```
+
+- **Данные.** Документы, `knowledge.db`, `bot.db` и логи лежат в томе `tgaibot-data` (внутри контейнера `/data`;
+  папку задаёт `DATA_DIR`). После первого запуска база пуста — загрузите документы через админку бота.
+  Документы можно положить и прямо в `/data/documents` — бот подхватит их сам.
+- **Бэкап тома:**
+  ```bash
+  docker run --rm -v tgaibot-data:/data -v "$PWD":/backup alpine \
+    tar czf /backup/tgaibot-data-$(date +%F).tar.gz -C /data .
+  ```
+  Восстановление: `docker run --rm -v tgaibot-data:/data -v "$PWD":/backup alpine tar xzf /backup/<файл>.tar.gz -C /data`.
+  Вместо тома можно примонтировать папку (`./data:/data` в compose) — тогда один раз выполните `sudo chown -R 1654:1654 ./data`.
+- **Секреты** хранятся только в `.env` (он в `.gitignore` и `.dockerignore`, в образ не попадает). Ключ сервисного аккаунта
+  для биллинга положите в том (например `/data/key.json`) и укажите `YANDEX_SA_KEY_FILE=/data/key.json`.
+- **Порт** `5088` проброшен только на `127.0.0.1` (для healthcheck); боту нужен лишь исходящий доступ в интернет
+  (long polling), открывать порты наружу не требуется. Не запускайте один токен одновременно в двух местах.
+- Если токен не задан или неверен, бот сразу завершается с понятной ошибкой в логе (`docker compose logs`).
+- Тесты в контейнере: `docker build --target test .`. Логи Docker ротируются (5 × 10 МБ).
+
+## Публикация на сервер без Docker
 
 ```bash
 dotnet publish src/TgAiBot.Host -c Release -o /opt/tgaibot

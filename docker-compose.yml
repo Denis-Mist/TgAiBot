@@ -1,0 +1,26 @@
+# Deploy: cp .env.example .env && (fill .env) && docker compose up -d --build
+services:
+  tgaibot:
+    build: .
+    image: tgaibot:latest
+    container_name: tgaibot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # fixed inside the container; do not change (the volume is mounted at /data)
+      DATA_DIR: /data
+    volumes:
+      # named volume: documents/, knowledge.db, bot.db, logs/ (to use a host folder instead: ./data:/data,
+      # and run `sudo chown -R 1654:1654 ./data` once — the container user is `app`, uid 1654)
+      - tgaibot-data:/data
+    ports:
+      # health check only, not reachable from outside; remove the section if you do not need it
+      - "127.0.0.1:5088:5088"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  tgaibot-data:

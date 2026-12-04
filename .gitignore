@@ -429,6 +429,7 @@ FodyWeavers.xsd
 # Secrets and local environment files (never commit)
 .env
 .env.*
+!.env.example
 *.env
 secrets/
 secrets*.json

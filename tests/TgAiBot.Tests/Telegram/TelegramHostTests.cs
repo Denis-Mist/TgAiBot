@@ -542,4 +542,15 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.Equal("b1g", resolved["YandexAi:FolderId"]);
         Assert.False(resolved.ContainsKey("YandexAi:ApiKey"));
     }
+
+    [Fact]
+    public void Data_dir_moves_documents_databases_and_logs()
+    {
+        var resolved = EnvironmentAliases.Resolve(n => n == "DATA_DIR" ? "/data/" : null).ToDictionary();
+
+        Assert.Equal("/data/documents", resolved["KnowledgeBase:SourceDirectory"]);
+        Assert.Equal("/data/knowledge.db", resolved["KnowledgeBase:DatabasePath"]);
+        Assert.Equal("/data/bot.db", resolved["KnowledgeBase:StateDatabasePath"]);
+        Assert.Equal("/data/logs/tgaibot-.log", resolved["Serilog:WriteTo:1:Args:path"]);
+    }
 }

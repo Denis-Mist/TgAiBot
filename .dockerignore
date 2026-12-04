@@ -1,0 +1,26 @@
+# build output, local data and secrets never go into the image
+**/bin/
+**/obj/
+data/
+**/data/
+logs/
+**/logs/
+.git/
+.gitignore
+.vs/
+.vscode/
+.idea/
+*.user
+.env
+.env.*
+!.env.example
+**/*.env
+secrets/
+*.db
+*.db-shm
+*.db-wal
+Dockerfile
+docker-compose*.yml
+.dockerignore
+README.md
+docs/
