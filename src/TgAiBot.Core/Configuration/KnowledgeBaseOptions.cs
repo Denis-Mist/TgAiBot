@@ -7,9 +7,23 @@ public sealed class KnowledgeBaseOptions
 {
     public const string SectionName = "KnowledgeBase";
 
-    /// <summary>Folder with the source .pptx/.docx files. Relative paths are resolved against the application folder.</summary>
+    /// <summary>
+    /// Working folder with the source .pptx/.docx/.pdf files (admins upload and delete documents here).
+    /// Relative paths are resolved against the application folder.
+    /// </summary>
     [Required]
-    public string SourceDirectory { get; set; } = "knowledge/source";
+    public string SourceDirectory { get; set; } = "data/documents";
+
+    /// <summary>Documents shipped with the application; copied into <see cref="SourceDirectory"/> when it does not exist yet.</summary>
+    public string? SeedDirectory { get; set; } = "knowledge/source";
+
+    /// <summary>SQLite file with bot settings (answer mode), statistics and alert state.</summary>
+    [Required]
+    public string StateDatabasePath { get; set; } = "data/bot.db";
+
+    /// <summary>Maximum size of an uploaded document. The Telegram Bot API downloads files up to 20 MB.</summary>
+    [Range(1024, 20 * 1024 * 1024)]
+    public long MaxUploadBytes { get; set; } = 20 * 1024 * 1024;
 
     /// <summary>SQLite database file with the indexed fragments.</summary>
     [Required]

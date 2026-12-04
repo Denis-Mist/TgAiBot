@@ -22,6 +22,13 @@ public sealed class AnsweringOptions
     [Range(100, 3000)]
     public int FallbackFragmentChars { get; set; } = 700;
 
+    /// <summary>
+    /// In the default mode the whole knowledge base is sent to the model. When it grows beyond this size,
+    /// only the fragments found by local search are sent (hybrid fallback).
+    /// </summary>
+    [Range(1000, 400000)]
+    public int MaxFullContextChars { get; set; } = 60000;
+
     public bool CacheEnabled { get; set; } = true;
 
     [Range(1, 60 * 24 * 30)]

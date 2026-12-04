@@ -4,16 +4,101 @@ using Microsoft.Extensions.Options;
 using TgAiBot.Core.Ai;
 using TgAiBot.Core.Answering;
 using TgAiBot.Core.Configuration;
+using TgAiBot.Core.State;
 using TgAiBot.Tests.Infrastructure;
 
 namespace TgAiBot.Tests.Answering;
 
 public class AnswerServiceTests(KnowledgeBaseFixture fixture) : IClassFixture<KnowledgeBaseFixture>
 {
-    private AnswerService Create(IAiService ai, AnsweringOptions? options = null) =>
-        new(fixture.Provider, fixture.Retriever, ai, new MemoryCache(new MemoryCacheOptions()),
+    private readonly RecordingAlerts _alerts = new();
+
+    private BotStateStore State { get; } = new(Options.Create(TestEnvironment.KnowledgeBaseOptions()), TimeProvider.System);
+
+    private sealed class RecordingAlerts : IAdminAlerts
+    {
+        public List<string> Keys { get; } = [];
+
+        public Task AlertAsync(string key, string message, CancellationToken cancellationToken)
+        {
+            Keys.Add(key);
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>Economy mode («Экономия ИИ») unless <paramref name="mode"/> says otherwise.</summary>
+    private AnswerService Create(IAiService ai, AnsweringOptions? options = null, AnswerMode mode = AnswerMode.Economy)
+    {
+        State.SetModeAsync(mode, CancellationToken.None).GetAwaiter().GetResult();
+        return new(fixture.Provider, fixture.Retriever, ai, new MemoryCache(new MemoryCacheOptions()), State, _alerts,
             Options.Create(fixture.SearchOptions), Options.Create(options ?? new AnsweringOptions()),
-            NullLogger<AnswerService>.Instance);
+            Options.Create(new YandexAiOptions()), NullLogger<AnswerService>.Instance);
+    }
+
+    [Fact]
+    public async Task Full_mode_sends_the_whole_knowledge_base_as_stable_system_message()
+    {
+        var ai = new FakeAiService(_ => "Практика — в Минпромторге [16].");
+        var service = Create(ai, mode: AnswerMode.Full);
+
+        var result = await service.AnswerAsync("Где практика?", TestContext.Current.CancellationToken);
+        var system = ai.LastMessages![0].Content;
+        await service.AnswerAsync("Есть ли общежитие?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.Generated, result.Kind);
+        Assert.Contains("Источники:", result.Text, StringComparison.Ordinal);
+        Assert.Equal(fixture.Provider.Current.Chunks.Count, System.Text.RegularExpressions.Regex.Matches(system, @"^\[\d+\] \(", System.Text.RegularExpressions.RegexOptions.Multiline).Count);
+        Assert.Contains("Конкурент (другой вуз", system, StringComparison.Ordinal);
+        Assert.Equal(system, ai.LastMessages![0].Content);
+        Assert.Equal("Вопрос пользователя: Есть ли общежитие?", ai.LastMessages[1].Content);
+        Assert.Equal(2, ai.Calls);
+        var stats = await State.GetStatisticsAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(2, stats.Questions);
+        Assert.Equal(2, stats.AiCalls);
+        Assert.True(stats.CostRub > 0);
+    }
+
+    [Fact]
+    public async Task Full_mode_calls_the_model_even_when_search_finds_nothing()
+    {
+        var ai = new FakeAiService(_ => AnswerTexts.NoInformation + ".");
+        var result = await Create(ai, mode: AnswerMode.Full).AnswerAsync("Есть ли общежитие?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, ai.Calls);
+        Assert.StartsWith(AnswerTexts.NoInformation, result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Full_mode_rejected_answer_falls_back_to_search_fragments()
+    {
+        var ai = new FakeAiService(_ => "Бюджетных мест 999 [1].");
+        var result = await Create(ai, mode: AnswerMode.Full).AnswerAsync("Сколько бюджетных мест?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.Fragments, result.Kind);
+        Assert.StartsWith(AnswerTexts.AnswerRejected, result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Payment_error_alerts_admins_and_falls_back()
+    {
+        var ai = new FakeAiService { Failure = AiErrorKind.PaymentRequired };
+        var result = await Create(ai, mode: AnswerMode.Full).AnswerAsync("Сколько бюджетных мест?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.Fragments, result.Kind);
+        Assert.StartsWith(AnswerTexts.ModelPaymentProblem, result.Text, StringComparison.Ordinal);
+        Assert.Equal(["ai-PaymentRequired"], _alerts.Keys);
+    }
+
+    [Fact]
+    public async Task Full_mode_over_the_size_limit_uses_search()
+    {
+        var ai = new FakeAiService();
+        var result = await Create(ai, new AnsweringOptions { MaxFullContextChars = 1000 }, AnswerMode.Full)
+            .AnswerAsync("Есть ли общежитие?", TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnswerKind.NoInformation, result.Kind);
+        Assert.Equal(0, ai.Calls);
+    }
 
     [Fact]
     public async Task Missing_information_returns_canonical_reply_without_calling_the_model()

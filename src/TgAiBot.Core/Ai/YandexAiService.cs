@@ -74,7 +74,7 @@ public sealed partial class YandexAiService(
             if (!response.IsSuccessStatusCode)
             {
                 var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                var kind = response.StatusCode switch
+                var kind = IsBillingProblem(response.StatusCode, body) ? AiErrorKind.PaymentRequired : response.StatusCode switch
                 {
                     HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => AiErrorKind.Unauthorized,
                     HttpStatusCode.TooManyRequests => AiErrorKind.RateLimited,
@@ -106,6 +106,15 @@ public sealed partial class YandexAiService(
             return new AiCompletion(text.Trim(), parsed.Usage?.PromptTokens, parsed.Usage?.CompletionTokens);
         }
     }
+
+    /// <summary>402, or 403/429 whose body talks about billing, balance, payment or quota.</summary>
+    internal static bool IsBillingProblem(HttpStatusCode status, string body) =>
+        status == HttpStatusCode.PaymentRequired ||
+        (status is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests &&
+         BillingMarkers.Any(m => body.Contains(m, StringComparison.OrdinalIgnoreCase)));
+
+    private static readonly string[] BillingMarkers =
+        ["billing", "balance", "payment", "quota", "insufficient", "оплат", "баланс", "квот", "платёж", "платеж"];
 
     private static string Truncate(string text) =>
         text.Length <= MaxLoggedBodyChars ? text : text[..MaxLoggedBodyChars] + "…";

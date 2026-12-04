@@ -4,6 +4,7 @@ public enum DocumentType
 {
     Pptx,
     Docx,
+    Pdf,
 }
 
 public enum ContentKind

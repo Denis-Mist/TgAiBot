@@ -15,6 +15,7 @@ public enum AiErrorKind
 {
     NotConfigured,
     Unauthorized,
+    PaymentRequired,
     RateLimited,
     Timeout,
     ServerError,

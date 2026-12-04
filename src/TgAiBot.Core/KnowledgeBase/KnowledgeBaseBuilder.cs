@@ -29,6 +29,7 @@ public sealed class KnowledgeBaseBuilder(
     public async Task<KnowledgeBuildResult> EnsureBuiltAsync(bool force, CancellationToken cancellationToken)
     {
         var sourceDirectory = PathResolver.Resolve(options.Value.SourceDirectory);
+        SeedIfMissing(sourceDirectory);
         if (!Directory.Exists(sourceDirectory))
         {
             throw new DirectoryNotFoundException($"Source documents folder not found: {sourceDirectory}");
@@ -41,7 +42,7 @@ public sealed class KnowledgeBaseBuilder(
             .ToList();
         if (files.Count == 0)
         {
-            throw new InvalidOperationException($"No .pptx/.docx documents found in {sourceDirectory}");
+            throw new InvalidOperationException($"No .pptx/.docx/.pdf documents found in {sourceDirectory}");
         }
 
         var version = await ComputeVersionAsync(files, cancellationToken).ConfigureAwait(false);
@@ -72,6 +73,29 @@ public sealed class KnowledgeBaseBuilder(
             "Knowledge base rebuilt: {Documents} documents, {Chunks} fragments, version {Version}",
             documents.Count, chunks.Count, version);
         return new KnowledgeBuildResult(true, version, documents.Count, chunks.Count);
+    }
+
+    /// <summary>On the first start the working documents folder is created from the documents shipped with the app.</summary>
+    private void SeedIfMissing(string sourceDirectory)
+    {
+        if (Directory.Exists(sourceDirectory) || string.IsNullOrWhiteSpace(options.Value.SeedDirectory))
+        {
+            return;
+        }
+
+        var seed = PathResolver.Resolve(options.Value.SeedDirectory);
+        if (!Directory.Exists(seed))
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(sourceDirectory);
+        foreach (var file in Directory.EnumerateFiles(seed).Where(f => _extractors.Any(e => e.CanHandle(f))))
+        {
+            File.Copy(file, Path.Combine(sourceDirectory, Path.GetFileName(file)));
+        }
+
+        logger.LogInformation("Documents folder {Folder} created from {Seed}", sourceDirectory, seed);
     }
 
     private async Task<string> ComputeVersionAsync(IReadOnlyList<string> files, CancellationToken cancellationToken)

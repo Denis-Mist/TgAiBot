@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using Polly;
@@ -8,6 +9,7 @@ using TgAiBot.Core.Answering;
 using TgAiBot.Core.Configuration;
 using TgAiBot.Core.Documents;
 using TgAiBot.Core.KnowledgeBase;
+using TgAiBot.Core.State;
 
 namespace TgAiBot.Core;
 
@@ -30,6 +32,12 @@ public static class ServiceCollectionExtensions
             .ValidateDataAnnotations().ValidateOnStart();
 
         services.AddMemoryCache();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<BotStateStore>();
+        services.AddSingleton<IBotState>(sp => sp.GetRequiredService<BotStateStore>());
+        services.TryAddSingleton<IAdminAlerts, NoAdminAlerts>();
+        services.AddSingleton<IDocumentExtractor, PdfExtractor>();
+        services.AddSingleton<DocumentLibrary>();
         services.AddSingleton<IDocumentExtractor, PptxExtractor>();
         services.AddSingleton<IDocumentExtractor, DocxExtractor>();
         services.AddSingleton<Chunker>();

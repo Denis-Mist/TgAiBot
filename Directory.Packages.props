@@ -9,6 +9,7 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Options.DataAnnotations" Version="10.0.15" />
+    <PackageVersion Include="PdfPig" Version="0.1.16" />
     <!-- Host -->
     <PackageVersion Include="Telegram.Bot" Version="22.10.5.1" />
     <PackageVersion Include="Serilog.AspNetCore" Version="10.0.0" />

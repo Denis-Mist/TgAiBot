@@ -24,6 +24,8 @@ internal static class TestEnvironment
         SourceDirectory = SourceDirectory,
         SynonymsPath = SynonymsPath,
         DatabasePath = Path.Combine(Path.GetTempPath(), $"tgaibot-test-{Guid.NewGuid():N}.db"),
+        StateDatabasePath = Path.Combine(Path.GetTempPath(), $"tgaibot-state-{Guid.NewGuid():N}.db"),
+        SeedDirectory = null,
         IncludeSpeakerNotes = includeNotes,
     };
 

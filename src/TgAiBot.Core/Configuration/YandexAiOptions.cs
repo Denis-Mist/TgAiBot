@@ -49,6 +49,17 @@ public sealed class YandexAiOptions
     /// <summary>Sends "x-data-logging-enabled: false" so Yandex does not keep request contents.</summary>
     public bool DisableDataLogging { get; set; } = true;
 
+    /// <summary>Price of 1000 input tokens, ₽ (Alice AI LLM, synchronous mode). Used for the spend estimate.</summary>
+    [Range(0.0, 1000.0)]
+    public double InputPricePer1KTokensRub { get; set; } = 0.5;
+
+    /// <summary>Price of 1000 output tokens, ₽.</summary>
+    [Range(0.0, 1000.0)]
+    public double OutputPricePer1KTokensRub { get; set; } = 1.2;
+
+    public double EstimateCostRub(int? promptTokens, int? completionTokens) =>
+        ((promptTokens ?? 0) * InputPricePer1KTokensRub + (completionTokens ?? 0) * OutputPricePer1KTokensRub) / 1000.0;
+
     public bool IsConfigured => !string.IsNullOrWhiteSpace(ApiKey) && !string.IsNullOrWhiteSpace(FolderId);
 
     public string ResolveModelUri() =>

@@ -7,7 +7,7 @@ namespace TgAiBot.Core.Answering;
 /// <summary>Builds the messages for the model. Change <see cref="Version"/> when the prompt changes (it is part of the cache key).</summary>
 public static class PromptBuilder
 {
-    public const string Version = "1";
+    public const string Version = "2";
 
     public const string SystemPrompt = $"""
         Ты — помощник приёмной комиссии Государственного университета управления (ГУУ) по образовательной программе «Менеджмент организации» (направление «Менеджмент», бакалавриат).
@@ -22,6 +22,36 @@ public static class PromptBuilder
         7. Отвечай по-русски, кратко и по делу, без заголовков. Не пиши список источников — он добавляется автоматически.
         """;
 
+    /// <summary>
+    /// Default mode: the rules and the whole knowledge base form a stable system message (identical for every question,
+    /// so it can be served from the prompt cache); the user message is only the question.
+    /// </summary>
+    public static IReadOnlyList<ChatMessage> BuildFull(string question, string knowledgeSystemPrompt) =>
+        [ChatMessage.System(knowledgeSystemPrompt), ChatMessage.User("Вопрос пользователя: " + question)];
+
+    /// <summary>System message with the rules followed by all numbered fragments of the knowledge base.</summary>
+    public static string BuildKnowledgeSystemPrompt(IReadOnlyList<ContextFragment> fragments)
+    {
+        ArgumentNullException.ThrowIfNull(fragments);
+        var builder = new StringBuilder(SystemPrompt).AppendLine()
+            .AppendLine("8. Ниже — полный текст документов, разбитый на пронумерованные фрагменты. Других сведений у тебя нет.")
+            .AppendLine("9. Если вопрос состоит из нескольких частей, ответь на каждую; для части без ответа во фрагментах используй фразу из правила 3.")
+            .AppendLine()
+            .AppendLine("ДОКУМЕНТЫ:");
+        AppendFragments(builder, fragments);
+        return builder.ToString();
+    }
+
+    private static void AppendFragments(StringBuilder builder, IReadOnlyList<ContextFragment> fragments)
+    {
+        foreach (var fragment in fragments)
+        {
+            builder.AppendLine()
+                .Append('[').Append(fragment.Number).Append("] (").Append(fragment.Chunk.Location.ToDisplayString()).AppendLine(")")
+                .AppendLine(fragment.Chunk.Text);
+        }
+    }
+
     public static IReadOnlyList<ChatMessage> Build(
         string question, IReadOnlyList<RetrievalResult> parts, IReadOnlyList<ContextFragment> fragments)
     {
@@ -29,12 +59,7 @@ public static class PromptBuilder
         ArgumentNullException.ThrowIfNull(fragments);
         var user = new StringBuilder();
         user.AppendLine("Фрагменты документов:");
-        foreach (var fragment in fragments)
-        {
-            user.AppendLine()
-                .Append('[').Append(fragment.Number).Append("] (").Append(fragment.Chunk.Location.ToDisplayString()).AppendLine(")")
-                .AppendLine(fragment.Chunk.Text);
-        }
+        AppendFragments(user, fragments);
 
         user.AppendLine().Append("Вопрос пользователя: ").AppendLine(question);
         if (parts.Count > 1 || parts.Any(p => !p.IsRelevant))
