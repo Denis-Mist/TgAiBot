@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
@@ -45,11 +46,23 @@ public sealed partial class AdminPanel(
         [InlineKeyboardButton.WithCallbackData("🔀 Режим ответов", "adm:mode")],
         [InlineKeyboardButton.WithCallbackData("📚 Документы", "adm:docs"), InlineKeyboardButton.WithCallbackData("📤 Загрузить", "adm:upload")],
         [InlineKeyboardButton.WithCallbackData("🔄 Переиндексировать", "adm:reindex")],
+        [InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
     ]);
 
-    private static InlineKeyboardMarkup Back() => new([[InlineKeyboardButton.WithCallbackData("⬅️ Меню", "adm:menu")]]);
+    public const string BackButton = "⬅️ Назад";
+    public const string HomeButton = "🏠 Главное меню";
+    public const string HomeCallback = "nav:home";
 
-    public PanelReply Menu() => new("⚙️ Админ-панель. Выберите действие:", MainMenu());
+    /// <summary>HTML-escapes a dynamic value (file names, error messages) for the HTML parse mode.</summary>
+    internal static string H(string? text) => WebUtility.HtmlEncode(text ?? string.Empty);
+
+    /// <summary>«⬅️ Назад» (to <paramref name="target"/>) and «🏠 Главное меню» — present on every inline screen.</summary>
+    private static InlineKeyboardMarkup Back(string target = "adm:menu") => new(
+    [
+        [InlineKeyboardButton.WithCallbackData(BackButton, target), InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
+    ]);
+
+    public PanelReply Menu() => new("⚙️ <b>Админ-панель</b>\n\nВыберите действие:", MainMenu());
 
     public async Task<PanelReply> HandleAsync(string data, CancellationToken cancellationToken)
     {
@@ -66,50 +79,57 @@ public sealed partial class AdminPanel(
             case "mode" when parts.Length > 2 && Enum.TryParse<AnswerMode>(parts[2], out var newMode):
                 await state.SetModeAsync(newMode, cancellationToken).ConfigureAwait(false);
                 LogModeChanged(logger, newMode);
-                return new PanelReply($"✅ Режим ответов изменён:\n{ModeTitle(newMode)}", Back());
+                return await ModeScreenAsync($"✅ Режим ответов изменён\n\n", cancellationToken).ConfigureAwait(false);
             case "mode":
-                var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
-                return new PanelReply(
-                    $"Текущий режим:\n{ModeTitle(mode)}\n\n" +
+                return await ModeScreenAsync(string.Empty, cancellationToken).ConfigureAwait(false);
+            case "docs":
+                return Documents(parts.Length > 2 && int.TryParse(parts[2], CultureInfo.InvariantCulture, out var page) ? page : 0, null);
+            case "del" when parts.Length > 2:
+                return ConfirmDelete(parts[2]);
+            case "delok" when parts.Length > 2:
+                return await DeleteAsync(parts[2], cancellationToken).ConfigureAwait(false);
+            case "upload":
+                return UploadHelp();
+            case "reindex":
+                var build = await library.ReindexAsync(cancellationToken).ConfigureAwait(false);
+                return new PanelReply($"🔄 <b>Переиндексация завершена</b>\n\nДокументов: {build.DocumentCount}, фрагментов: {build.ChunkCount}.", Back());
+            default:
+                return Menu();
+        }
+    }
+
+    private async Task<PanelReply> ModeScreenAsync(string notice, CancellationToken cancellationToken)
+    {
+        var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
+        return new PanelReply(
+                    $"🔀 <b>Режим ответов</b>\n\n{notice}Текущий режим:\n{H(ModeTitle(mode))}\n\n" +
                     "🧠 ИИ сразу — надёжнее: модель видит все документы целиком (≈3–5 ₽ за вопрос у Alice AI LLM).\n" +
                     "💰 Экономия ИИ — дешевле: модели уходят только найденные фрагменты, а если в документах ничего не найдено — модель не вызывается.",
                     new InlineKeyboardMarkup(
                     [
                         [InlineKeyboardButton.WithCallbackData((mode == AnswerMode.Full ? "✅ " : string.Empty) + "🧠 ИИ сразу", "adm:mode:Full")],
                         [InlineKeyboardButton.WithCallbackData((mode == AnswerMode.Economy ? "✅ " : string.Empty) + "💰 Экономия ИИ", "adm:mode:Economy")],
-                        [InlineKeyboardButton.WithCallbackData("⬅️ Меню", "adm:menu")],
+                        [InlineKeyboardButton.WithCallbackData(BackButton, "adm:menu"), InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
                     ]));
-            case "docs":
-                return Documents(parts.Length > 2 && int.TryParse(parts[2], CultureInfo.InvariantCulture, out var page) ? page : 0);
-            case "del" when parts.Length > 2:
-                return ConfirmDelete(parts[2]);
-            case "delok" when parts.Length > 2:
-                return await DeleteAsync(parts[2], cancellationToken).ConfigureAwait(false);
-            case "upload":
-                return new PanelReply(
-                    "📤 Чтобы добавить документы, просто отправьте мне файлы как документы (до " +
-                    $"{MaxUploadMb} МБ каждый). Основной формат — Markdown (.md), также принимаются .txt, .docx, .pptx и .pdf.\n" +
-                    "Можно отправить сразу несколько файлов подряд — каждый я проверю, добавлю в базу знаний и подтвержу отдельным сообщением.\n" +
-                    "Файл с тем же именем заменит существующий. Формат Markdown описан в README (раздел «База знаний в Markdown»).", Back());
-            case "reindex":
-                var build = await library.ReindexAsync(cancellationToken).ConfigureAwait(false);
-                return new PanelReply($"🔄 Переиндексация завершена: документов {build.DocumentCount}, фрагментов {build.ChunkCount}.", Back());
-            default:
-                return Menu();
-        }
     }
+
+    private static PanelReply UploadHelp() => new(
+        "📤 <b>Загрузка документов</b>\n\n" +
+        $"Просто отправьте мне файлы как документы (до {MaxUploadMb} МБ каждый). Основной формат — Markdown (.md), также принимаются .txt, .docx, .pptx и .pdf.\n\n" +
+        "Можно отправить сразу несколько файлов подряд — каждый я проверю, добавлю в базу знаний и подтвержу одним сообщением.\n" +
+        "Файл с тем же именем заменит существующий. Формат Markdown описан в README (раздел «База знаний в Markdown»).", Back());
 
     private const int MaxUploadMb = 20;
 
     public async Task<string> StatusAsync(CancellationToken cancellationToken)
     {
-        var builder = new StringBuilder("📊 Статус\n\n");
+        var builder = new StringBuilder("📊 <b>Статус</b>\n\n");
         var documents = library.List();
         builder.Append("Документы: ").Append(documents.Count).AppendLine();
         if (knowledgeBase.IsReady)
         {
             builder.Append("Фрагментов в базе: ").Append(knowledgeBase.Current.Chunks.Count)
-                .Append(" (версия ").Append(knowledgeBase.Current.Version).AppendLine(")");
+                .Append(" (версия ").Append(H(knowledgeBase.Current.Version)).AppendLine(")");
             if (knowledgeBase.Current.Chunks.Count == 0)
             {
                 builder.AppendLine(EmptyKnowledgeBaseHint);
@@ -121,9 +141,9 @@ public sealed partial class AdminPanel(
         }
 
         var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
-        builder.Append("Режим: ").AppendLine(ModeTitle(mode));
+        builder.Append("Режим: ").AppendLine(H(ModeTitle(mode)));
         builder.Append("Модель: ").AppendLine(ai.IsConfigured
-            ? $"подключена ({ai.ModelId})"
+            ? $"подключена ({H(ai.ModelId)})"
             : "не подключена — задайте YANDEX_API_KEY и YANDEX_FOLDER_ID; пока бот отвечает фрагментами документов");
 
         builder.AppendLine();
@@ -132,7 +152,7 @@ public sealed partial class AdminPanel(
             var balance = await state.GetAsync(BalanceMonitorService.LastBalanceKey, cancellationToken).ConfigureAwait(false);
             var checkedAt = await state.GetAsync(BalanceMonitorService.LastCheckedKey, cancellationToken).ConfigureAwait(false);
             var error = await state.GetAsync(BalanceMonitorService.LastErrorKey, cancellationToken).ConfigureAwait(false);
-            builder.Append("Баланс Yandex Cloud: ").AppendLine(balance ?? "ещё не проверялся");
+            builder.Append("Баланс Yandex Cloud: ").AppendLine(H(balance) is { Length: > 0 } b ? b : "ещё не проверялся");
             if (checkedAt is not null && DateTimeOffset.TryParse(checkedAt, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
             {
                 builder.Append("Проверен: ").Append(at.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM HH:mm", CultureInfo.InvariantCulture)).AppendLine(" (МСК)");
@@ -140,7 +160,7 @@ public sealed partial class AdminPanel(
 
             if (error is not null)
             {
-                builder.Append("Ошибка последней проверки: ").AppendLine(error);
+                builder.Append("Ошибка последней проверки: ").AppendLine(H(error));
             }
 
             builder.Append("Порог уведомления: ").Append(billingOptions.Value.LowBalanceThresholdRub.ToString("N0", CultureInfo.GetCultureInfo("ru-RU"))).AppendLine(" ₽");
@@ -164,7 +184,7 @@ public sealed partial class AdminPanel(
     {
         var s = await state.GetStatisticsAsync(cancellationToken).ConfigureAwait(false);
         var prices = aiOptions.Value;
-        return "📈 Статистика (с момента установки)\n\n" +
+        return "📈 <b>Статистика</b> (с момента установки)\n\n" +
                $"Вопросов: {s.Questions}\n" +
                $"Обращений к ИИ: {s.AiCalls} (ошибок: {s.AiErrors})\n" +
                $"Токенов: вход {s.PromptTokens:N0}, выход {s.CompletionTokens:N0}\n" +
@@ -179,17 +199,17 @@ public sealed partial class AdminPanel(
         "💡 База знаний пуста. Загрузите документы: отправьте мне файлы (.md — основной формат; также .txt, .docx, .pptx, .pdf) " +
         "прямо в этот чат или через ⚙️ Админка → 📤 Загрузить. Можно несколько файлов подряд.";
 
-    private PanelReply Documents(int page)
+    private PanelReply Documents(int page, string? notice)
     {
         var documents = library.List();
         if (documents.Count == 0)
         {
-            return new PanelReply("📚 Документов пока нет.\n\n" + EmptyKnowledgeBaseHint, Back());
+            return new PanelReply(notice + "📚 <b>Документов пока нет</b>\n\n" + H(EmptyKnowledgeBaseHint), Back());
         }
 
         var pages = (documents.Count + DocumentsPageSize - 1) / DocumentsPageSize;
         page = Math.Clamp(page, 0, pages - 1);
-        var builder = new StringBuilder($"📚 Документы базы знаний ({documents.Count})");
+        var builder = new StringBuilder(notice).Append($"📚 <b>Документы базы знаний</b> ({documents.Count})");
         if (pages > 1)
         {
             builder.Append(", страница ").Append(page + 1).Append(" из ").Append(pages);
@@ -200,7 +220,7 @@ public sealed partial class AdminPanel(
         for (var i = page * DocumentsPageSize; i < Math.Min(documents.Count, (page + 1) * DocumentsPageSize); i++)
         {
             var d = documents[i];
-            builder.Append(i + 1).Append(". ").Append(d.FileName).Append(" — ")
+            builder.Append(i + 1).Append(". ").Append(H(d.FileName)).Append(" — ")
                 .Append(Math.Max(1, d.SizeBytes / 1024.0).ToString("F0", CultureInfo.InvariantCulture)).Append(" КБ");
             if (d.IsReplaced)
             {
@@ -216,19 +236,19 @@ public sealed partial class AdminPanel(
             var navigation = new List<InlineKeyboardButton>();
             if (page > 0)
             {
-                navigation.Add(InlineKeyboardButton.WithCallbackData("◀️ Назад", $"adm:docs:{page - 1}"));
+                navigation.Add(InlineKeyboardButton.WithCallbackData("◀️ Пред.", $"adm:docs:{page - 1}"));
             }
 
             if (page < pages - 1)
             {
-                navigation.Add(InlineKeyboardButton.WithCallbackData("Вперёд ▶️", $"adm:docs:{page + 1}"));
+                navigation.Add(InlineKeyboardButton.WithCallbackData("След. ▶️", $"adm:docs:{page + 1}"));
             }
 
             buttons.Add([.. navigation]);
         }
 
-        builder.AppendLine().Append("Чтобы добавить документы, отправьте файлы (.md — основной формат; также .txt, .docx, .pptx, .pdf).");
-        buttons.Add([InlineKeyboardButton.WithCallbackData("⬅️ Меню", "adm:menu")]);
+        builder.AppendLine().Append("📤 Чтобы добавить документы, отправьте файлы (.md — основной формат; также .txt, .docx, .pptx, .pdf).");
+        buttons.Add([InlineKeyboardButton.WithCallbackData(BackButton, "adm:menu"), InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)]);
         return new PanelReply(builder.ToString(), new InlineKeyboardMarkup(buttons));
     }
 
@@ -237,13 +257,14 @@ public sealed partial class AdminPanel(
         var document = library.List().FirstOrDefault(d => FileToken(d.FileName) == token);
         if (document is null)
         {
-            return new PanelReply("Документ не найден — список мог измениться.", Back());
+            return new PanelReply("⚠️ Документ не найден — список мог измениться.", Back("adm:docs"));
         }
 
-        return new PanelReply($"Удалить «{document.FileName}» из базы знаний? Бот перестанет отвечать по этому документу.",
+        return new PanelReply($"🗑 <b>Удалить документ?</b>\n\n«{H(document.FileName)}» будет удалён из базы знаний — бот перестанет отвечать по нему.",
             new InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton.WithCallbackData("✅ Да, удалить", "adm:delok:" + token), InlineKeyboardButton.WithCallbackData("Отмена", "adm:docs")],
+                [InlineKeyboardButton.WithCallbackData("✅ Да, удалить", "adm:delok:" + token)],
+                [InlineKeyboardButton.WithCallbackData(BackButton, "adm:docs"), InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
             ]));
     }
 
@@ -252,17 +273,17 @@ public sealed partial class AdminPanel(
         var document = library.List().FirstOrDefault(d => FileToken(d.FileName) == token);
         if (document is null)
         {
-            return new PanelReply("Документ не найден — список мог измениться.", Back());
+            return Documents(0, "⚠️ Документ уже удалён или не найден.\n\n");
         }
 
         try
         {
             var build = await library.DeleteAsync(document.FileName, cancellationToken).ConfigureAwait(false);
-            return new PanelReply($"🗑 «{document.FileName}» удалён. Документов: {build.DocumentCount}, фрагментов: {build.ChunkCount}.", Back());
+            return Documents(0, $"🗑 «{H(document.FileName)}» удалён. Документов: {build.DocumentCount}, фрагментов: {build.ChunkCount}.\n\n");
         }
         catch (DocumentRejectedException ex)
         {
-            return new PanelReply("⛔ " + ex.Message, Back());
+            return new PanelReply("⛔ " + H(ex.Message), Back("adm:docs"));
         }
     }
 
@@ -272,7 +293,7 @@ public sealed partial class AdminPanel(
         ArgumentNullException.ThrowIfNull(download);
         if (library.Precheck(fileName, size) is { } error)
         {
-            return "⛔ " + error;
+            return "⛔ " + H(error);
         }
 
         using var buffer = new MemoryStream();
@@ -281,16 +302,16 @@ public sealed partial class AdminPanel(
         try
         {
             var result = await library.AddAsync(fileName!, buffer, cancellationToken).ConfigureAwait(false);
-            var warnings = result.Warnings.Count > 0 ? $"\nПредупреждения: {string.Join("; ", result.Warnings.Take(3))}" : string.Empty;
+            var warnings = result.Warnings.Count > 0 ? $"\nПредупреждения: {H(string.Join("; ", result.Warnings.Take(3)))}" : string.Empty;
             var replacedNote = result.Build.Replaced.Count > 0
-                ? $"\nНе индексируются (заменены Markdown-файлами): {string.Join(", ", result.Build.Replaced)}."
+                ? $"\nНе индексируются (заменены Markdown-файлами): {H(string.Join(", ", result.Build.Replaced))}."
                 : string.Empty;
-            return $"✅ «{result.FileName}» {(result.Replaced ? "заменён" : "добавлен")}. Найдено текстовых блоков: {result.TextBlocks}.\n" +
-                   $"База обновлена: документов {result.Build.DocumentCount}, фрагментов {result.Build.ChunkCount}.{replacedNote}{warnings}";
+            return $"✅ «{H(result.FileName)}» {(result.Replaced ? "заменён" : "добавлен")} · блоков: {result.TextBlocks}\n" +
+                   $"📚 В базе: документов {result.Build.DocumentCount}, фрагментов {result.Build.ChunkCount}.{replacedNote}{warnings}";
         }
         catch (DocumentRejectedException ex)
         {
-            return "⛔ " + ex.Message;
+            return "⛔ " + H(ex.Message);
         }
     }
 

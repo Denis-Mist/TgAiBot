@@ -1,19 +1,20 @@
 using System.Collections.Concurrent;
 using System.Threading.RateLimiting;
 using Microsoft.Extensions.Options;
+using Telegram.Bot.Types.ReplyMarkups;
 using TgAiBot.Core.Answering;
 using TgAiBot.Host.Configuration;
 
 namespace TgAiBot.Host.Telegram;
 
 /// <summary>An incoming Telegram message reduced to what the bot needs.</summary>
-public sealed record IncomingMessage(long ChatId, long UserId, string? Text, IncomingDocument? Document = null);
+public sealed record IncomingMessage(long ChatId, long UserId, string? Text, IncomingDocument? Document = null, int MessageId = 0);
 
 /// <summary>A file sent to the bot.</summary>
 public sealed record IncomingDocument(string FileId, string? FileName, long? Size);
 
 /// <summary>A press of an inline button.</summary>
-public sealed record IncomingCallback(string CallbackId, long ChatId, long UserId, string Data);
+public sealed record IncomingCallback(string CallbackId, long ChatId, long UserId, string Data, int MessageId = 0);
 
 /// <summary>
 /// Handles one incoming message: commands, input checks, per-user rate limit and «one question at a time»,
@@ -69,6 +70,9 @@ public sealed partial class MessageProcessor : IDisposable
     private readonly IReadOnlyList<string> _faq;
     private readonly ILogger<MessageProcessor> _logger;
     private readonly ConcurrentDictionary<long, byte> _activeUsers = new();
+
+    /// <summary>The last menu/screen message per chat: replaced (old one deleted) when the next menu is shown. In memory: after a restart the old screens simply stay.</summary>
+    private readonly ConcurrentDictionary<long, int> _menus = new();
     private readonly PartitionedRateLimiter<long> _userLimiter;
     private readonly SemaphoreSlim _concurrency;
 
@@ -115,19 +119,19 @@ public sealed partial class MessageProcessor : IDisposable
         switch (text)
         {
             case Menus.AskButton:
-                await _sender.SendTextAsync(message.ChatId, AskText, cancellationToken).ConfigureAwait(false);
+                await ShowMenuAsync(message, AskText, null, cancellationToken).ConfigureAwait(false);
                 return;
             case Menus.FaqButton:
-                await _sender.SendTextAsync(message.ChatId, FaqText, cancellationToken, Menus.Faq(_faq)).ConfigureAwait(false);
+                await ShowMenuAsync(message, FaqText, Menus.Faq(_faq), cancellationToken).ConfigureAwait(false);
                 return;
             case Menus.HelpButton:
-                await _sender.SendTextAsync(message.ChatId, HelpText, cancellationToken, Menus.MainKeyboard(isAdmin)).ConfigureAwait(false);
+                await ShowMenuAsync(message, HelpText, Menus.MainKeyboard(isAdmin), cancellationToken).ConfigureAwait(false);
                 return;
             case Menus.AboutButton:
                 await AnswerQuestionAsync(message.ChatId, message.UserId, Menus.AboutQuestion, cancellationToken).ConfigureAwait(false);
                 return;
             case Menus.AdminButton:
-                await SendAdminMenuAsync(message.ChatId, isAdmin, cancellationToken).ConfigureAwait(false);
+                await SendAdminMenuAsync(message, isAdmin, cancellationToken).ConfigureAwait(false);
                 return;
         }
 
@@ -143,40 +147,118 @@ public sealed partial class MessageProcessor : IDisposable
     public async Task HandleCallbackAsync(IncomingCallback callback, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(callback);
+        var isAdmin = _admin.IsAdmin(callback.UserId);
+        if (callback.Data.StartsWith("adm:", StringComparison.Ordinal) && !isAdmin)
+        {
+            await _sender.AnswerCallbackAsync(callback.CallbackId, AdminPanel.AccessDenied, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        // Always answer the callback first so that the button stops spinning.
+        await _sender.AnswerCallbackAsync(callback.CallbackId, null, cancellationToken).ConfigureAwait(false);
+
         if (callback.Data.StartsWith("faq:", StringComparison.Ordinal) &&
             int.TryParse(callback.Data.AsSpan(4), System.Globalization.CultureInfo.InvariantCulture, out var index) &&
             index >= 0 && index < _faq.Count)
         {
-            await _sender.AnswerCallbackAsync(callback.CallbackId, null, cancellationToken).ConfigureAwait(false);
-            await _sender.SendTextAsync(callback.ChatId, "❓ " + _faq[index], cancellationToken).ConfigureAwait(false);
+            // The FAQ list turns into the question itself (stays in the history), the answer follows as a normal message.
+            _menus.TryRemove(callback.ChatId, out _);
+            var question = "❓ " + AdminPanel.H(_faq[index]);
+            if (callback.MessageId <= 0 || !await _sender.EditHtmlAsync(callback.ChatId, callback.MessageId, question, null, cancellationToken).ConfigureAwait(false))
+            {
+                await _sender.SendHtmlAsync(callback.ChatId, question, null, cancellationToken).ConfigureAwait(false);
+            }
+
             await AnswerQuestionAsync(callback.ChatId, callback.UserId, _faq[index], cancellationToken).ConfigureAwait(false);
             return;
         }
 
+        switch (callback.Data)
+        {
+            case AdminPanel.HomeCallback:
+                await ShowInlineAsync(callback, Menus.HomeText, Menus.Home(isAdmin), cancellationToken).ConfigureAwait(false);
+                return;
+            case "nav:faq":
+                await ShowInlineAsync(callback, FaqText, Menus.Faq(_faq), cancellationToken).ConfigureAwait(false);
+                return;
+            case "nav:help":
+                await ShowInlineAsync(callback, HelpText, Menus.HomeOnly(), cancellationToken).ConfigureAwait(false);
+                return;
+            case "nav:about":
+                await RemoveMenuAsync(callback, cancellationToken).ConfigureAwait(false);
+                await AnswerQuestionAsync(callback.ChatId, callback.UserId, Menus.AboutQuestion, cancellationToken).ConfigureAwait(false);
+                return;
+        }
+
         if (callback.Data.StartsWith("adm:", StringComparison.Ordinal))
         {
-            if (!_admin.IsAdmin(callback.UserId))
-            {
-                await _sender.AnswerCallbackAsync(callback.CallbackId, AdminPanel.AccessDenied, cancellationToken).ConfigureAwait(false);
-                return;
-            }
-
-            await _sender.AnswerCallbackAsync(callback.CallbackId, null, cancellationToken).ConfigureAwait(false);
             try
             {
+                if (callback.Data == "adm:reindex")
+                {
+                    await ShowInlineAsync(callback, "🔄 <b>Переиндексация…</b>\n\nПодождите немного.", null, cancellationToken).ConfigureAwait(false);
+                }
+
                 var reply = await _admin.HandleAsync(callback.Data, cancellationToken).ConfigureAwait(false);
-                await _sender.SendTextAsync(callback.ChatId, reply.Text, cancellationToken, reply.Markup).ConfigureAwait(false);
+                await ShowInlineAsync(callback, reply.Text, reply.Markup, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 LogFailed(_logger, ex.GetType().Name, ex.Message);
-                await _sender.SendTextAsync(callback.ChatId, ErrorText, CancellationToken.None).ConfigureAwait(false);
+                await ShowInlineAsync(callback, "⚠️ " + AdminPanel.H(ErrorText), Menus.HomeOnly(), CancellationToken.None).ConfigureAwait(false);
             }
+        }
+    }
 
-            return;
+    /// <summary>
+    /// Shows a screen after a reply-keyboard button or a command: the user's own message and the previous menu message
+    /// of the chat are deleted (Telegram refuses after 48 hours — then they simply stay), then the new screen is sent.
+    /// </summary>
+    private async Task ShowMenuAsync(IncomingMessage message, string html, ReplyMarkup? markup, CancellationToken cancellationToken)
+    {
+        if (message.MessageId > 0)
+        {
+            await _sender.DeleteMessageAsync(message.ChatId, message.MessageId, cancellationToken).ConfigureAwait(false);
         }
 
-        await _sender.AnswerCallbackAsync(callback.CallbackId, null, cancellationToken).ConfigureAwait(false);
+        if (_menus.TryRemove(message.ChatId, out var previous))
+        {
+            await _sender.DeleteMessageAsync(message.ChatId, previous, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await _sender.SendHtmlAsync(message.ChatId, html, markup, cancellationToken).ConfigureAwait(false) is { } id)
+        {
+            _menus[message.ChatId] = id;
+        }
+    }
+
+    /// <summary>Replaces the screen under the pressed inline button in place; when Telegram cannot edit it, deletes it and sends a new one.</summary>
+    private async Task ShowInlineAsync(IncomingCallback callback, string html, InlineKeyboardMarkup? markup, CancellationToken cancellationToken)
+    {
+        if (callback.MessageId > 0)
+        {
+            if (await _sender.EditHtmlAsync(callback.ChatId, callback.MessageId, html, markup, cancellationToken).ConfigureAwait(false))
+            {
+                _menus[callback.ChatId] = callback.MessageId;
+                return;
+            }
+
+            await _sender.DeleteMessageAsync(callback.ChatId, callback.MessageId, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await _sender.SendHtmlAsync(callback.ChatId, html, markup, cancellationToken).ConfigureAwait(false) is { } id)
+        {
+            _menus[callback.ChatId] = id;
+        }
+    }
+
+    private async Task RemoveMenuAsync(IncomingCallback callback, CancellationToken cancellationToken)
+    {
+        _menus.TryRemove(callback.ChatId, out _);
+        if (callback.MessageId > 0)
+        {
+            await _sender.DeleteMessageAsync(callback.ChatId, callback.MessageId, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task HandleCommandAsync(IncomingMessage message, bool isAdmin, string text, CancellationToken cancellationToken)
@@ -184,35 +266,35 @@ public sealed partial class MessageProcessor : IDisposable
         switch (CommandName(text))
         {
             case "/admin":
-                await SendAdminMenuAsync(message.ChatId, isAdmin, cancellationToken).ConfigureAwait(false);
+                await SendAdminMenuAsync(message, isAdmin, cancellationToken).ConfigureAwait(false);
                 return;
             case "/faq":
-                await _sender.SendTextAsync(message.ChatId, FaqText, cancellationToken, Menus.Faq(_faq)).ConfigureAwait(false);
+                await ShowMenuAsync(message, FaqText, Menus.Faq(_faq), cancellationToken).ConfigureAwait(false);
                 return;
             case "/about":
                 await AnswerQuestionAsync(message.ChatId, message.UserId, Menus.AboutQuestion, cancellationToken).ConfigureAwait(false);
                 return;
             case "/myid":
-                await _sender.SendTextAsync(message.ChatId, $"Ваш Telegram ID: {message.UserId}", cancellationToken).ConfigureAwait(false);
+                await ShowMenuAsync(message, $"🆔 Ваш Telegram ID: <code>{message.UserId}</code>", null, cancellationToken).ConfigureAwait(false);
                 return;
             default:
                 var reply = CommandReply(text);
                 var keyboard = reply == UnknownCommandText ? null : Menus.MainKeyboard(isAdmin);
-                await _sender.SendTextAsync(message.ChatId, reply, cancellationToken, keyboard).ConfigureAwait(false);
+                await ShowMenuAsync(message, reply, keyboard, cancellationToken).ConfigureAwait(false);
                 return;
         }
     }
 
-    private async Task SendAdminMenuAsync(long chatId, bool isAdmin, CancellationToken cancellationToken)
+    private async Task SendAdminMenuAsync(IncomingMessage message, bool isAdmin, CancellationToken cancellationToken)
     {
         if (!isAdmin)
         {
-            await _sender.SendTextAsync(chatId, AdminPanel.AccessDenied, cancellationToken).ConfigureAwait(false);
+            await _sender.SendTextAsync(message.ChatId, AdminPanel.AccessDenied, cancellationToken).ConfigureAwait(false);
             return;
         }
 
         var menu = _admin.Menu();
-        await _sender.SendTextAsync(chatId, menu.Text, cancellationToken, menu.Markup).ConfigureAwait(false);
+        await ShowMenuAsync(message, menu.Text, menu.Markup, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task HandleDocumentAsync(long chatId, bool isAdmin, IncomingDocument document, CancellationToken cancellationToken)
@@ -223,17 +305,40 @@ public sealed partial class MessageProcessor : IDisposable
             return;
         }
 
-        await _sender.SendTextAsync(chatId, $"⏳ Обрабатываю «{document.FileName}»…", cancellationToken).ConfigureAwait(false);
+        // One progress message per file, edited in place: received -> indexing -> result.
+        var title = AdminPanel.H(document.FileName);
+        var progressId = await _sender.SendHtmlAsync(chatId, $"📥 Получен «{title}» — загружаю…", null, cancellationToken).ConfigureAwait(false);
+        string text;
+        InlineKeyboardMarkup? markup = null;
         try
         {
-            var result = await _admin.UploadAsync(document.FileName, document.Size,
-                stream => _sender.DownloadFileAsync(document.FileId, stream, cancellationToken), cancellationToken).ConfigureAwait(false);
-            await _sender.SendTextAsync(chatId, result, cancellationToken).ConfigureAwait(false);
+            text = await _admin.UploadAsync(document.FileName, document.Size,
+                async stream =>
+                {
+                    await _sender.DownloadFileAsync(document.FileId, stream, cancellationToken).ConfigureAwait(false);
+                    if (progressId is { } id)
+                    {
+                        await _sender.EditHtmlAsync(chatId, id, $"⚙️ «{title}» — проверяю и индексирую…", null, cancellationToken).ConfigureAwait(false);
+                    }
+                }, cancellationToken).ConfigureAwait(false);
+            if (text.StartsWith('✅'))
+            {
+                markup = new InlineKeyboardMarkup([[
+                    InlineKeyboardButton.WithCallbackData("📚 Документы", "adm:docs"),
+                    InlineKeyboardButton.WithCallbackData("⚙️ Админка", "adm:menu"),
+                ]]);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             LogFailed(_logger, ex.GetType().Name, ex.Message);
-            await _sender.SendTextAsync(chatId, "⛔ Не удалось загрузить файл: " + ex.Message, CancellationToken.None).ConfigureAwait(false);
+            text = "⛔ Не удалось загрузить файл: " + AdminPanel.H(ex.Message);
+        }
+
+        if (progressId is not { } messageId ||
+            !await _sender.EditHtmlAsync(chatId, messageId, text, markup, CancellationToken.None).ConfigureAwait(false))
+        {
+            await _sender.SendHtmlAsync(chatId, text, markup, CancellationToken.None).ConfigureAwait(false);
         }
     }
 

@@ -14,6 +14,18 @@ public interface ITelegramSender
     /// <summary>Sends plain text; <paramref name="markup"/> is attached to the last part of a split message.</summary>
     Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null);
 
+    /// <summary>Sends a UI screen as HTML (the caller escapes dynamic values); returns the message id, or null when not delivered.</summary>
+    Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Edits a message in place. Returns true when the message now shows the text ("message is not modified" counts as success)
+    /// and false when it cannot be edited (deleted, too old, ...), so that the caller can send a new one.
+    /// </summary>
+    Task<bool> EditHtmlAsync(long chatId, int messageId, string html, InlineKeyboardMarkup? markup, CancellationToken cancellationToken);
+
+    /// <summary>Deletes a message; "not found" and the 48-hour limit are ignored. Returns whether it was deleted.</summary>
+    Task<bool> DeleteMessageAsync(long chatId, int messageId, CancellationToken cancellationToken);
+
     Task SendTypingAsync(long chatId, CancellationToken cancellationToken);
 
     Task AnswerCallbackAsync(string callbackId, string? text, CancellationToken cancellationToken);
@@ -45,6 +57,92 @@ public sealed partial class TelegramSender(
             }
         }
     }
+
+    public async Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken)
+    {
+        html = Truncate(html);
+        try
+        {
+            return (await bot.SendMessage(chatId, html, ParseMode.Html, replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false)).Id;
+        }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 400 && IsParseError(ex))
+        {
+            LogSendFailed(logger, ex.ErrorCode, Mask(ex.Message));
+            return (await bot.SendMessage(chatId, StripHtml(html), replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false)).Id;
+        }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 403)
+        {
+            LogBlocked(logger, chatId);
+            return null;
+        }
+        catch (RequestException ex)
+        {
+            LogSendFailed(logger, (ex as ApiRequestException)?.ErrorCode ?? 0, Mask(ex.Message));
+            return null;
+        }
+    }
+
+    public async Task<bool> EditHtmlAsync(long chatId, int messageId, string html, InlineKeyboardMarkup? markup, CancellationToken cancellationToken)
+    {
+        html = Truncate(html);
+        try
+        {
+            await bot.EditMessageText(chatId, messageId, html, ParseMode.Html, replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (ApiRequestException ex) when (IsNotModified(ex))
+        {
+            return true;
+        }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 400 && IsParseError(ex))
+        {
+            try
+            {
+                await bot.EditMessageText(chatId, messageId, StripHtml(html), replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (ApiRequestException inner) when (IsNotModified(inner))
+            {
+                return true;
+            }
+            catch (RequestException)
+            {
+                return false;
+            }
+        }
+        catch (RequestException ex)
+        {
+            LogSendFailed(logger, (ex as ApiRequestException)?.ErrorCode ?? 0, Mask(ex.Message));
+            return false;
+        }
+    }
+
+    public async Task<bool> DeleteMessageAsync(long chatId, int messageId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await bot.DeleteMessage(chatId, messageId, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (RequestException ex)
+        {
+            // "message to delete not found", "message can't be deleted" (older than 48 hours) and the like: not an error for the UI.
+            LogDeleteSkipped(logger, (ex as ApiRequestException)?.ErrorCode ?? 0);
+            return false;
+        }
+    }
+
+    internal static bool IsNotModified(ApiRequestException ex) =>
+        ex.ErrorCode == 400 && ex.Message.Contains("not modified", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsParseError(ApiRequestException ex) =>
+        ex.Message.Contains("parse entities", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("can't parse", StringComparison.OrdinalIgnoreCase);
+
+    private static string Truncate(string html) => html.Length <= MaxMessageLength ? html : html[..(MaxMessageLength - 1)] + "…";
+
+    /// <summary>Plain-text version of an HTML screen (used when Telegram rejects the markup).</summary>
+    internal static string StripHtml(string html) =>
+        System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", string.Empty));
 
     public async Task SendTypingAsync(long chatId, CancellationToken cancellationToken)
     {
@@ -145,6 +243,9 @@ public sealed partial class TelegramSender(
 
         return parts;
     }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Message not deleted ({ErrorCode})")]
+    private static partial void LogDeleteSkipped(ILogger logger, int errorCode);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Telegram rate limit, retrying in {Seconds} s")]
     private static partial void LogRateLimited(ILogger logger, int seconds);

@@ -28,6 +28,58 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
         public int Typing { get; private set; }
 
+        public List<int> Deleted { get; } = [];
+
+        public List<(int MessageId, string Text)> Edits { get; } = [];
+
+        public List<(int MessageId, string Text)> Sent { get; } = [];
+
+        /// <summary>When false, edits fail (message too old / deleted) and the processor must fall back to sending a new message.</summary>
+        public bool EditsSucceed { get; set; } = true;
+
+        private int _nextId = 100;
+
+        public Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken)
+        {
+            int id;
+            lock (Messages)
+            {
+                id = _nextId++;
+                Messages.Add((chatId, html));
+                Markups.Add(markup);
+                Sent.Add((id, html));
+            }
+
+            return Task.FromResult<int?>(id);
+        }
+
+        public Task<bool> EditHtmlAsync(long chatId, int messageId, string html, InlineKeyboardMarkup? markup, CancellationToken cancellationToken)
+        {
+            if (!EditsSucceed)
+            {
+                return Task.FromResult(false);
+            }
+
+            lock (Messages)
+            {
+                Messages.Add((chatId, html));
+                Markups.Add(markup);
+                Edits.Add((messageId, html));
+            }
+
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> DeleteMessageAsync(long chatId, int messageId, CancellationToken cancellationToken)
+        {
+            lock (Messages)
+            {
+                Deleted.Add(messageId);
+            }
+
+            return Task.FromResult(true);
+        }
+
         public Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
         {
             lock (Messages)
@@ -45,8 +97,10 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
             return Task.CompletedTask;
         }
 
+        public Func<Stream, Task>? Download { get; set; }
+
         public Task DownloadFileAsync(string fileId, Stream destination, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("download is not expected");
+            Download is { } download ? download(destination) : throw new InvalidOperationException("download is not expected");
 
         public Task SendTypingAsync(long chatId, CancellationToken cancellationToken)
         {
@@ -77,7 +131,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
             kbOptions = Options.Create(new KnowledgeBaseOptions { SourceDirectory = documentsFolder, DatabasePath = fixture.KnowledgeOptions.DatabasePath });
         }
 
-        var library = new DocumentLibrary(fixture.Provider, [new DocxExtractor(NullLogger<DocxExtractor>.Instance)], kbOptions, NullLogger<DocumentLibrary>.Instance);
+        var library = new DocumentLibrary(fixture.Provider, [new DocxExtractor(NullLogger<DocxExtractor>.Instance), new MarkdownExtractor(NullLogger<MarkdownExtractor>.Instance)], kbOptions, NullLogger<DocumentLibrary>.Instance);
         var panel = new AdminPanel(telegram, Options.Create(new BillingOptions()), Options.Create(new YandexAiOptions()), fixture.Provider,
             library, State, new FakeAiService(configured: false), new StubBilling(), NullLogger<AdminPanel>.Instance);
         return new(answers, sender, panel, telegram, NullLogger<MessageProcessor>.Instance);
@@ -124,7 +178,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.Equal("ответ: " + Menus.AboutQuestion, sender.Messages[2].Text);
         Assert.Equal("❓ " + TelegramOptions.DefaultFaqQuestions[0], sender.Messages[3].Text);
         Assert.Equal("ответ: " + TelegramOptions.DefaultFaqQuestions[0], sender.Messages[4].Text);
-        Assert.Equal("Ваш Telegram ID: 2", sender.Messages[5].Text);
+        Assert.Equal("🆔 Ваш Telegram ID: <code>2</code>", sender.Messages[5].Text);
     }
 
     [Fact]
@@ -165,6 +219,144 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         var deleteButtons = Assert.IsType<InlineKeyboardMarkup>(sender.Markups[3]).InlineKeyboard.SelectMany(r => r).Count(b => b.CallbackData!.StartsWith("adm:del:", StringComparison.Ordinal));
         Assert.Equal(2, deleteButtons);
         Assert.Contains("Вопросов:", sender.Messages[4].Text, StringComparison.Ordinal);
+    }
+
+    private static string[] CallbackData(ReplyMarkup? markup) =>
+        [.. Assert.IsType<InlineKeyboardMarkup>(markup).InlineKeyboard.SelectMany(r => r).Select(b => b.CallbackData!)];
+
+    [Fact]
+    public async Task Admin_screens_are_edited_in_place_and_every_screen_has_back_and_home_buttons()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+        var ct = TestContext.Current.CancellationToken;
+
+        foreach (var data in new[] { "adm:status", "adm:stats", "adm:mode", "adm:mode:Economy", "adm:docs", "adm:upload", "adm:reindex" })
+        {
+            sender.Edits.Clear();
+            await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, data, 55), ct);
+
+            Assert.Empty(sender.Sent);
+            Assert.All(sender.Edits, e => Assert.Equal(55, e.MessageId));
+            var screen = sender.Edits[^1];
+            var buttons = CallbackData(sender.Markups[^1]);
+            Assert.Contains("nav:home", buttons);
+            Assert.Contains(buttons, b => b == "adm:menu" || b == "adm:docs");
+            Assert.DoesNotContain("<script", screen.Text, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(AnswerMode.Economy, await State.GetModeAsync(ct));
+        Assert.All(sender.CallbackAnswers, Assert.Null);
+        Assert.Equal(7, sender.CallbackAnswers.Count);
+        Assert.Empty(sender.Deleted);
+    }
+
+    [Fact]
+    public async Task Failed_edit_falls_back_to_delete_and_send()
+    {
+        var sender = new RecordingSender { EditsSucceed = false };
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:status", 55), TestContext.Current.CancellationToken);
+
+        Assert.Equal([55], sender.Deleted);
+        Assert.Single(sender.Sent);
+        Assert.Contains("Статус", sender.Sent[0].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Menu_buttons_delete_the_press_and_the_previous_menu_message()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+        var ct = TestContext.Current.CancellationToken;
+
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, Menus.FaqButton, MessageId: 10), ct);
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, Menus.AdminButton, MessageId: 11), ct);
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, Menus.HelpButton, MessageId: 12), ct);
+
+        // Presses 10, 11, 12 are removed; the first menu (id 100) goes when the second appears, the second (101) when the third appears.
+        Assert.Equal([10, 11, 100, 12, 101], sender.Deleted);
+        Assert.Equal(3, sender.Sent.Count);
+        Assert.Empty(sender.Edits);
+    }
+
+    [Fact]
+    public async Task Faq_choice_edits_the_list_into_the_question_and_the_answer_is_a_new_message()
+    {
+        var sender = new RecordingSender();
+        var answers = new StubAnswers(_ => Task.FromResult(new AnswerResult("Ответ", AnswerKind.Generated)));
+        using var processor = Create(answers, sender);
+
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, 2, "faq:0", 77), TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("❓ ", Assert.Single(sender.Edits).Text, StringComparison.Ordinal);
+        Assert.Equal(77, sender.Edits[0].MessageId);
+        Assert.Equal("Ответ", sender.Messages[^1].Text);
+        Assert.Empty(sender.Deleted);
+        Assert.Single(sender.CallbackAnswers);
+    }
+
+    [Fact]
+    public async Task Home_button_shows_the_inline_main_menu_in_place()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, 2, "nav:home", 5), TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "nav:home", 5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, sender.Edits.Count);
+        Assert.DoesNotContain("adm:menu", CallbackData(sender.Markups[0]));
+        Assert.Contains("adm:menu", CallbackData(sender.Markups[1]));
+    }
+
+    [Fact]
+    public async Task Non_admin_cannot_use_admin_callbacks()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
+
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, 2, "adm:status", 5), TestContext.Current.CancellationToken);
+
+        Assert.Equal([AdminPanel.AccessDenied], sender.CallbackAnswers);
+        Assert.Empty(sender.Messages);
+    }
+
+    [Fact]
+    public async Task Upload_uses_one_progress_message_edited_to_the_result()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"tgaibot-up-{Guid.NewGuid():N}");
+        try
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes("# Заголовок\nТекст <b> & документа.");
+            var sender = new RecordingSender { Download = stream => stream.WriteAsync(bytes).AsTask() };
+            using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender, documentsFolder: folder);
+
+            await processor.ProcessAsync(new IncomingMessage(1, AdminId, null, new IncomingDocument("f", "a&b.md", 100)), TestContext.Current.CancellationToken);
+
+            var progress = Assert.Single(sender.Sent);
+            Assert.Contains("a&amp;b.md", progress.Text, StringComparison.Ordinal);
+            Assert.Equal(2, sender.Edits.Count);
+            Assert.All(sender.Edits, e => Assert.Equal(progress.MessageId, e.MessageId));
+            Assert.Contains("индексирую", sender.Edits[0].Text, StringComparison.Ordinal);
+            Assert.StartsWith("✅ «a&amp;b.md» добавлен", sender.Edits[1].Text, StringComparison.Ordinal);
+            Assert.Contains("adm:docs", CallbackData(sender.Markups[^1]));
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Html_helpers_escape_and_strip_markup()
+    {
+        Assert.Equal("a&amp;b &lt;i&gt; &quot;x&quot;", AdminPanel.H("a&b <i> \"x\""));
+        Assert.Equal("Статус <i> & ok", TelegramSender.StripHtml("<b>Статус</b> &lt;i&gt; &amp; ok"));
     }
 
     [Fact]

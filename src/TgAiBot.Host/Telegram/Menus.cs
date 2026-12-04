@@ -29,8 +29,30 @@ public static class Menus
         return new ReplyKeyboardMarkup(rows) { ResizeKeyboard = true, IsPersistent = true, InputFieldPlaceholder = "Напишите вопрос о программе" };
     }
 
+    public const string HomeText = "🏠 <b>Главное меню</b>\n\nВыберите действие или просто напишите вопрос о программе.";
+
     public static InlineKeyboardMarkup Faq(IReadOnlyList<string> questions) =>
-        new(questions.Select((q, i) => new[] { InlineKeyboardButton.WithCallbackData(Shorten(q, 60), $"faq:{i}") }));
+        new(questions.Select((q, i) => new[] { InlineKeyboardButton.WithCallbackData(Shorten(q, 60), $"faq:{i}") })
+            .Append([InlineKeyboardButton.WithCallbackData(AdminPanel.HomeButton, AdminPanel.HomeCallback)]));
+
+    /// <summary>Inline main menu: the target of every «🏠 Главное меню» button.</summary>
+    public static InlineKeyboardMarkup Home(bool isAdmin)
+    {
+        var rows = new List<InlineKeyboardButton[]>
+        {
+            new[] { InlineKeyboardButton.WithCallbackData("📋 Частые вопросы", "nav:faq"), InlineKeyboardButton.WithCallbackData("🎓 О программе", "nav:about") },
+            new[] { InlineKeyboardButton.WithCallbackData("ℹ️ Помощь", "nav:help") },
+        };
+        if (isAdmin)
+        {
+            rows.Add([InlineKeyboardButton.WithCallbackData("⚙️ Админка", "adm:menu")]);
+        }
+
+        return new InlineKeyboardMarkup(rows);
+    }
+
+    public static InlineKeyboardMarkup HomeOnly() =>
+        new([[InlineKeyboardButton.WithCallbackData(AdminPanel.BackButton, AdminPanel.HomeCallback), InlineKeyboardButton.WithCallbackData(AdminPanel.HomeButton, AdminPanel.HomeCallback)]]);
 
     internal static string Shorten(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
 }
