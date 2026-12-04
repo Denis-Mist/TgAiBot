@@ -14,6 +14,10 @@ public static class Menus
     public const string AboutQuestion =
         "Расскажи кратко о программе «Менеджмент организации»: направление, формы и сроки обучения, чему учат, где работают выпускники";
 
+    /// <summary>Hint shown after «Задать вопрос»: type the question as a normal message.</summary>
+    public const string AskText =
+        "Напишите вопрос обычным сообщением — например: «Какие вступительные экзамены?» или «Сколько стоит обучение?». Отвечу по документам программы и укажу источник.";
+
     public static ReplyKeyboardMarkup MainKeyboard(bool isAdmin)
     {
         var rows = new List<KeyboardButton[]>
@@ -40,8 +44,9 @@ public static class Menus
     {
         var rows = new List<InlineKeyboardButton[]>
         {
-            new[] { InlineKeyboardButton.WithCallbackData("📋 Частые вопросы", "nav:faq"), InlineKeyboardButton.WithCallbackData("🎓 О программе", "nav:about") },
-            new[] { InlineKeyboardButton.WithCallbackData("ℹ️ Помощь", "nav:help") },
+            new[] { InlineKeyboardButton.WithCallbackData(AskButton, "nav:ask") },
+            new[] { InlineKeyboardButton.WithCallbackData(FaqButton, "nav:faq"), InlineKeyboardButton.WithCallbackData(AboutButton, "nav:about") },
+            new[] { InlineKeyboardButton.WithCallbackData(HelpButton, "nav:help") },
         };
         if (isAdmin)
         {

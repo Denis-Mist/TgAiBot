@@ -231,7 +231,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException()), sender);
         var ct = TestContext.Current.CancellationToken;
 
-        foreach (var data in new[] { "adm:status", "adm:stats", "adm:mode", "adm:mode:Economy", "adm:docs", "adm:upload", "adm:reindex" })
+        foreach (var data in new[] { "adm:ask", "adm:status", "adm:stats", "adm:mode", "adm:mode:Economy", "adm:docs", "adm:upload", "adm:reindex" })
         {
             sender.Edits.Clear();
             await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, data, 55), ct);
@@ -247,7 +247,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
         Assert.Equal(AnswerMode.Economy, await State.GetModeAsync(ct));
         Assert.All(sender.CallbackAnswers, Assert.Null);
-        Assert.Equal(7, sender.CallbackAnswers.Count);
+        Assert.Equal(8, sender.CallbackAnswers.Count);
         Assert.Empty(sender.Deleted);
     }
 
@@ -309,6 +309,8 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.Equal(2, sender.Edits.Count);
         Assert.DoesNotContain("adm:menu", CallbackData(sender.Markups[0]));
         Assert.Contains("adm:menu", CallbackData(sender.Markups[1]));
+        Assert.Contains("nav:ask", CallbackData(sender.Markups[0]));
+        Assert.Contains("nav:ask", CallbackData(sender.Markups[1]));
     }
 
     [Fact]
@@ -644,5 +646,68 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
         Assert.DoesNotContain(sender.Messages, m => m.Text.Contains("Служебная", StringComparison.Ordinal) || m.Text.Contains("blockquote", StringComparison.Ordinal));
         Assert.DoesNotContain(sender.Messages, m => m.Text.Contains("Токены", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Admin_menu_has_ask_button_that_edits_into_the_prompt_with_back_and_home()
+    {
+        var sender = new RecordingSender();
+        var answers = new StubAnswers(q => Task.FromResult(new AnswerResult("ответ: " + q, AnswerKind.Generated)));
+        using var processor = Create(answers, sender);
+        var ct = TestContext.Current.CancellationToken;
+
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, Menus.AdminButton), ct);
+        var menu = CallbackData(sender.Markups[0]);
+        Assert.Contains("adm:ask", menu);
+        Assert.Equal(Menus.AskButton, Assert.IsType<InlineKeyboardMarkup>(sender.Markups[0])
+            .InlineKeyboard.SelectMany(r => r).Single(b => b.CallbackData == "adm:ask").Text);
+
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:ask", 100), ct);
+        Assert.Equal(Menus.AskText, sender.Edits[^1].Text);
+        Assert.Equal(100, sender.Edits[^1].MessageId);
+        Assert.Equal(["adm:menu", "nav:home"], CallbackData(sender.Markups[^1]));
+
+        sender.Messages.Clear();
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "Какой срок обучения?"), ct);
+        Assert.Equal("ответ: Какой срок обучения?", Assert.Single(sender.Messages).Text);
+        Assert.Equal(1, answers.Calls);
+    }
+
+    [Fact]
+    public async Task Inline_ask_then_question_shows_service_info_when_the_admin_enabled_it()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(TracedAnswers(), sender);
+        var ct = TestContext.Current.CancellationToken;
+
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:svc", 50), ct);
+        sender.Messages.Clear();
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:ask", 50), ct);
+        Assert.Equal(Menus.AskText, sender.Edits[^1].Text);
+
+        sender.Messages.Clear();
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "Какой срок?"), ct);
+        Assert.Equal(2, sender.Messages.Count);
+        Assert.Equal("Срок обучения — 4 года.", sender.Messages[0].Text);
+        Assert.Contains("Служебная информация", sender.Messages[1].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Inline_home_ask_button_works_for_everyone()
+    {
+        var sender = new RecordingSender();
+        var answers = new StubAnswers(q => Task.FromResult(new AnswerResult("ответ: " + q, AnswerKind.Generated)));
+        using var processor = Create(answers, sender);
+        var ct = TestContext.Current.CancellationToken;
+
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, 2, "nav:ask", 7), ct);
+        Assert.Equal(Menus.AskText, sender.Edits[^1].Text);
+        Assert.Equal(7, sender.Edits[^1].MessageId);
+        Assert.Equal(["nav:home", "nav:home"], CallbackData(sender.Markups[^1]));
+
+        sender.Messages.Clear();
+        await processor.ProcessAsync(new IncomingMessage(1, 2, "Какой срок обучения?"), ct);
+        Assert.Equal("ответ: Какой срок обучения?", Assert.Single(sender.Messages).Text);
+        Assert.DoesNotContain(sender.Messages, m => m.Text.Contains("Служебная", StringComparison.Ordinal));
     }
 }

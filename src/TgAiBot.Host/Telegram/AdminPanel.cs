@@ -48,6 +48,7 @@ public sealed partial class AdminPanel(
 
     public static InlineKeyboardMarkup MainMenu(bool serviceInfo = false) => new(
     [
+        [InlineKeyboardButton.WithCallbackData(Menus.AskButton, "adm:ask")],
         [InlineKeyboardButton.WithCallbackData("📊 Статус", "adm:status"), InlineKeyboardButton.WithCallbackData("📈 Статистика", "adm:stats")],
         [InlineKeyboardButton.WithCallbackData("🔀 Режим ответов", "adm:mode")],
         [InlineKeyboardButton.WithCallbackData(ServiceInfoButton + (serviceInfo ? ": вкл ✅" : ": выкл"), "adm:svc")],
@@ -88,6 +89,8 @@ public sealed partial class AdminPanel(
         {
             case "menu":
                 return await MenuAsync(userId, cancellationToken).ConfigureAwait(false);
+            case "ask":
+                return new PanelReply(Menus.AskText, Back());
             case "svc":
                 var enable = !await IsServiceInfoEnabledAsync(userId, cancellationToken).ConfigureAwait(false);
                 await state.SetAsync(ServiceInfoKey(userId), enable ? "1" : null, cancellationToken).ConfigureAwait(false);

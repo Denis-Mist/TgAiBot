@@ -58,7 +58,7 @@ public sealed partial class MessageProcessor : IDisposable
 
     public const string RateLimitedText = "Слишком много вопросов подряд. Пожалуйста, подождите минуту и спросите снова.";
 
-    public const string AskText = "Напишите вопрос обычным сообщением — например: «Какие вступительные экзамены?» или «Сколько стоит обучение?». Отвечу по документам программы и укажу источник.";
+    public const string AskText = Menus.AskText;
 
     public const string FaqText = "📋 Частые вопросы — нажмите, чтобы получить ответ:";
 
@@ -177,6 +177,9 @@ public sealed partial class MessageProcessor : IDisposable
         {
             case AdminPanel.HomeCallback:
                 await ShowInlineAsync(callback, Menus.HomeText, Menus.Home(isAdmin), cancellationToken).ConfigureAwait(false);
+                return;
+            case "nav:ask":
+                await ShowInlineAsync(callback, AskText, Menus.HomeOnly(), cancellationToken).ConfigureAwait(false);
                 return;
             case "nav:faq":
                 await ShowInlineAsync(callback, FaqText, Menus.Faq(_faq), cancellationToken).ConfigureAwait(false);
