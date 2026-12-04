@@ -553,4 +553,96 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.Equal("/data/bot.db", resolved["KnowledgeBase:StateDatabasePath"]);
         Assert.Equal("/data/logs/tgaibot-.log", resolved["Serilog:WriteTo:1:Args:path"]);
     }
+
+    private static StubAnswers TracedAnswers() => new(_ => Task.FromResult(new AnswerResult("Срок обучения — 4 года.", AnswerKind.Generated)
+    {
+        Trace = new AnswerTrace
+        {
+            Mode = AnswerMode.Economy,
+            Route = "модель, найденные фрагменты",
+            Model = "gpt://b1gsecretfolder/aliceai-llm/latest",
+            ModelCalled = true,
+            InputTokens = 580,
+            CachedTokens = 0,
+            OutputTokens = 32,
+            CostRub = 0.33,
+            FragmentsSent = 2,
+            FragmentsTotal = 37,
+            FragmentsFound = 2,
+            FoundSources = ["«Буклет», страница 1"],
+            CitedSources = ["«Буклет», страница 1"],
+            Relevance = 1,
+            Parts = 1,
+            RelevantParts = 1,
+            Verification = "пройдена",
+        },
+    }));
+
+    [Fact]
+    public async Task Service_info_is_off_by_default_even_for_admins()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(TracedAnswers(), sender);
+
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "Какой срок?"), TestContext.Current.CancellationToken);
+
+        Assert.Equal("Срок обучения — 4 года.", Assert.Single(sender.Messages).Text);
+    }
+
+    [Fact]
+    public async Task Admin_toggle_adds_service_footer_only_for_that_admin_and_is_persisted()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(TracedAnswers(), sender);
+
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:svc", 50), TestContext.Current.CancellationToken);
+        Assert.Contains("включена", sender.Edits[^1].Text, StringComparison.Ordinal);
+        Assert.Equal("1", await State.GetAsync(AdminPanel.ServiceInfoKey(AdminId), TestContext.Current.CancellationToken));
+        var menu = Assert.IsType<InlineKeyboardMarkup>(sender.Markups[^1]);
+        Assert.Contains(menu.InlineKeyboard.SelectMany(r => r), b => b.Text == AdminPanel.ServiceInfoButton + ": вкл ✅");
+        sender.Messages.Clear();
+
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "Какой срок?"), TestContext.Current.CancellationToken);
+        Assert.Equal(2, sender.Messages.Count);
+        Assert.Equal("Срок обучения — 4 года.", sender.Messages[0].Text);
+        var footer = sender.Messages[1].Text;
+        Assert.StartsWith("<blockquote expandable>🛠 <b>Служебная информация</b>", footer, StringComparison.Ordinal);
+        Assert.Contains("вход 580", footer, StringComparison.Ordinal);
+        Assert.Contains("выход 32", footer, StringComparison.Ordinal);
+        Assert.Contains("≈0.33 ₽", footer, StringComparison.Ordinal);
+        Assert.Contains("aliceai-llm/latest", footer, StringComparison.Ordinal);
+        Assert.DoesNotContain("b1gsecretfolder", footer, StringComparison.Ordinal);
+        Assert.Contains("Проверка ответа: пройдена", footer, StringComparison.Ordinal);
+
+        // The other administrator did not switch it on.
+        sender.Messages.Clear();
+        await processor.ProcessAsync(new IncomingMessage(2, 12345, "Какой срок?"), TestContext.Current.CancellationToken);
+        Assert.Single(sender.Messages);
+
+        // Switching off again.
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 1, AdminId, "adm:svc", 50), TestContext.Current.CancellationToken);
+        Assert.Contains("выключена", sender.Edits[^1].Text, StringComparison.Ordinal);
+        sender.Messages.Clear();
+        await processor.ProcessAsync(new IncomingMessage(1, AdminId, "Какой срок?"), TestContext.Current.CancellationToken);
+        Assert.Single(sender.Messages);
+    }
+
+    [Fact]
+    public async Task Regular_users_never_get_service_info()
+    {
+        var sender = new RecordingSender();
+        using var processor = Create(TracedAnswers(), sender);
+        const long user = 4242;
+
+        // Even a forged setting for a regular user is ignored, and the toggle button is refused.
+        await State.SetAsync(AdminPanel.ServiceInfoKey(user), "1", TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c", 3, user, "adm:svc", 51), TestContext.Current.CancellationToken);
+        Assert.Equal([AdminPanel.AccessDenied], sender.CallbackAnswers);
+
+        await processor.ProcessAsync(new IncomingMessage(3, user, "Какой срок?"), TestContext.Current.CancellationToken);
+        await processor.HandleCallbackAsync(new IncomingCallback("c2", 3, user, "faq:0", 52), TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(sender.Messages, m => m.Text.Contains("Служебная", StringComparison.Ordinal) || m.Text.Contains("blockquote", StringComparison.Ordinal));
+        Assert.DoesNotContain(sender.Messages, m => m.Text.Contains("Токены", StringComparison.Ordinal));
+    }
 }

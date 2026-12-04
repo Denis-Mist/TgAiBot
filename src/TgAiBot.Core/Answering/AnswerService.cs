@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -61,52 +62,67 @@ public sealed partial class AnswerService(
             return new AnswerResult(AnswerTexts.KnowledgeBaseEmpty, AnswerKind.KnowledgeBaseEmpty);
         }
 
+        var started = Stopwatch.GetTimestamp();
         await state.RecordQuestionAsync(cancellationToken).ConfigureAwait(false);
         var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
+        var trace = new AnswerTrace
+        {
+            Mode = mode,
+            Model = ai.IsConfigured ? ai.ModelId : null,
+            FragmentsTotal = knowledgeBase.Current.Chunks.Count,
+        };
         var full = mode == AnswerMode.Full ? FullContext() : null;
         if (mode == AnswerMode.Full && full is null)
         {
             LogFullContextTooLarge(logger, _answering.MaxFullContextChars);
         }
 
-        if (full is not null && ai.IsConfigured)
-        {
-            return await AnswerWithFullContextAsync(question, full.Value, cancellationToken).ConfigureAwait(false);
-        }
-
-        return await AnswerWithSearchAsync(question, mode, cancellationToken).ConfigureAwait(false);
+        var result = full is not null && ai.IsConfigured
+            ? await AnswerWithFullContextAsync(question, full.Value, trace, cancellationToken).ConfigureAwait(false)
+            : await AnswerWithSearchAsync(question, mode, trace, cancellationToken).ConfigureAwait(false);
+        trace.Elapsed = Stopwatch.GetElapsedTime(started);
+        trace.FromCache = result.FromCache;
+        return result with { Trace = trace };
     }
 
     private async Task<AnswerResult> AnswerWithFullContextAsync(
-        string question, (IReadOnlyList<ContextFragment> Fragments, string Prompt) full, CancellationToken cancellationToken)
+        string question, (IReadOnlyList<ContextFragment> Fragments, string Prompt) full, AnswerTrace trace, CancellationToken cancellationToken)
     {
+        // Local search is cheap; in this mode it only feeds the service information and the fallback.
+        var parts = await RetrieveAsync(question, trace, cancellationToken).ConfigureAwait(false);
+        trace.Route = "модель, вся база";
+        trace.FragmentsSent = full.Fragments.Count;
         var cacheKey = CacheKey(AnswerMode.Full, question);
         if (TryGetCached(cacheKey) is { } cached)
         {
+            trace.Verification = "пройдена (ответ из кэша)";
             return cached;
         }
 
-        var completion = await CallModelAsync(PromptBuilder.BuildFull(question, full.Prompt), cancellationToken).ConfigureAwait(false);
+        var completion = await CallModelAsync(PromptBuilder.BuildFull(question, full.Prompt), trace, cancellationToken).ConfigureAwait(false);
         if (completion.Error is { } error)
         {
-            return await FallbackAfterSearchAsync(question, HeaderFor(error), cancellationToken).ConfigureAwait(false);
+            return FallbackAfterSearch(parts, HeaderFor(error), trace);
         }
 
         var grounding = GroundingValidator.Validate(completion.Text!, full.Fragments, question, _answering.RequireCitations);
         if (!grounding.IsValid)
         {
             LogRejected(logger, grounding.Reason ?? "unknown");
-            return await FallbackAfterSearchAsync(question, AnswerTexts.AnswerRejected, cancellationToken).ConfigureAwait(false);
+            trace.Verification = "отклонён: " + grounding.Reason;
+            return FallbackAfterSearch(parts, AnswerTexts.AnswerRejected, trace);
         }
 
+        MarkVerified(trace, grounding, full.Fragments);
         return Store(cacheKey, AnswerComposer.Compose(grounding.Text, full.Fragments));
     }
 
-    private async Task<AnswerResult> AnswerWithSearchAsync(string question, AnswerMode mode, CancellationToken cancellationToken)
+    private async Task<AnswerResult> AnswerWithSearchAsync(string question, AnswerMode mode, AnswerTrace trace, CancellationToken cancellationToken)
     {
-        var parts = await RetrieveAsync(question, cancellationToken).ConfigureAwait(false);
+        var parts = await RetrieveAsync(question, trace, cancellationToken).ConfigureAwait(false);
         if (parts.All(p => !p.IsRelevant))
         {
+            trace.Route = "без модели: в документах не найдено";
             return new AnswerResult(AnswerTexts.NoInformation + ".", AnswerKind.NoInformation);
         }
 
@@ -114,16 +130,20 @@ public sealed partial class AnswerService(
         var missingParts = parts.Where(p => !p.IsRelevant).Select(p => p.Question).ToList();
         if (!ai.IsConfigured)
         {
+            trace.Route = "без модели: модель не подключена";
             return Fallback(AnswerTexts.NotConfigured, fragments, missingParts);
         }
 
+        trace.Route = "модель, найденные фрагменты";
+        trace.FragmentsSent = fragments.Count;
         var cacheKey = CacheKey(mode, question);
         if (TryGetCached(cacheKey) is { } cached)
         {
+            trace.Verification = "пройдена (ответ из кэша)";
             return cached;
         }
 
-        var completion = await CallModelAsync(PromptBuilder.Build(question, parts, fragments), cancellationToken).ConfigureAwait(false);
+        var completion = await CallModelAsync(PromptBuilder.Build(question, parts, fragments), trace, cancellationToken).ConfigureAwait(false);
         if (completion.Error is { } error)
         {
             return Fallback(HeaderFor(error), fragments, missingParts);
@@ -133,9 +153,11 @@ public sealed partial class AnswerService(
         if (!grounding.IsValid)
         {
             LogRejected(logger, grounding.Reason ?? "unknown");
+            trace.Verification = "отклонён: " + grounding.Reason;
             return Fallback(AnswerTexts.AnswerRejected, fragments, missingParts);
         }
 
+        MarkVerified(trace, grounding, fragments);
         var text = grounding.Text;
         if (missingParts.Count > 0 && !text.Contains(AnswerTexts.NoInformation, StringComparison.OrdinalIgnoreCase))
         {
@@ -151,10 +173,17 @@ public sealed partial class AnswerService(
         return Store(cacheKey, AnswerComposer.Compose(text, fragments));
     }
 
-    /// <summary>When the model cannot be used in the default mode, show what local search finds (or the canonical reply).</summary>
-    private async Task<AnswerResult> FallbackAfterSearchAsync(string question, string header, CancellationToken cancellationToken)
+    private static void MarkVerified(AnswerTrace trace, GroundingResult grounding, IReadOnlyList<ContextFragment> fragments)
     {
-        var parts = await RetrieveAsync(question, cancellationToken).ConfigureAwait(false);
+        trace.Verification = "пройдена";
+        var byNumber = fragments.ToDictionary(f => f.Number);
+        trace.CitedSources = [.. grounding.CitedNumbers.Where(byNumber.ContainsKey)
+            .Select(n => byNumber[n].Chunk.Location.ToDisplayString()).Distinct()];
+    }
+
+    /// <summary>When the model cannot be used in the default mode, show what local search found (or the canonical reply).</summary>
+    private AnswerResult FallbackAfterSearch(IReadOnlyList<RetrievalResult> parts, string header, AnswerTrace trace)
+    {
         if (parts.All(p => !p.IsRelevant))
         {
             return new AnswerResult(AnswerTexts.NoInformation + ".", AnswerKind.NoInformation);
@@ -163,7 +192,7 @@ public sealed partial class AnswerService(
         return Fallback(header, ContextBuilder.Build(parts, _search), [.. parts.Where(p => !p.IsRelevant).Select(p => p.Question)]);
     }
 
-    private async Task<List<RetrievalResult>> RetrieveAsync(string question, CancellationToken cancellationToken)
+    private async Task<List<RetrievalResult>> RetrieveAsync(string question, AnswerTrace trace, CancellationToken cancellationToken)
     {
         var parts = new List<RetrievalResult>();
         foreach (var part in QuestionSplitter.Split(question, _search.MaxQuestionParts))
@@ -172,21 +201,38 @@ public sealed partial class AnswerService(
         }
 
         LogRetrieval(logger, parts.Count, parts.Count(p => p.IsRelevant), parts.Max(p => p.BestCoverage));
+        var found = parts.Where(p => p.IsRelevant).SelectMany(p => p.Chunks).DistinctBy(c => c.Chunk.Id).ToList();
+        trace.Parts = parts.Count;
+        trace.RelevantParts = parts.Count(p => p.IsRelevant);
+        trace.Relevance = parts.Max(p => p.BestCoverage);
+        trace.FragmentsFound = found.Count;
+        trace.FoundSources = [.. found.Select(c => c.Chunk.Location.ToDisplayString()).Distinct()];
         return parts;
     }
 
-    private async Task<(string? Text, AiErrorKind? Error)> CallModelAsync(IReadOnlyList<ChatMessage> messages, CancellationToken cancellationToken)
+    private async Task<(string? Text, AiErrorKind? Error)> CallModelAsync(
+        IReadOnlyList<ChatMessage> messages, AnswerTrace trace, CancellationToken cancellationToken)
     {
+        var started = Stopwatch.GetTimestamp();
+        trace.ModelCalled = true;
         try
         {
             var completion = await ai.CompleteAsync(messages, cancellationToken).ConfigureAwait(false);
-            var cost = aiOptions.Value.EstimateCostRub(completion.PromptTokens, completion.CompletionTokens);
+            var cost = aiOptions.Value.EstimateCostRub(completion.PromptTokens, completion.CompletionTokens, completion.CachedTokens);
+            trace.ModelElapsed = Stopwatch.GetElapsedTime(started);
+            trace.InputTokens = completion.PromptTokens;
+            trace.CachedTokens = completion.CachedTokens;
+            trace.OutputTokens = completion.CompletionTokens;
+            trace.ReasoningTokens = completion.ReasoningTokens;
+            trace.CostRub = cost;
             await state.RecordAiCallAsync(completion.PromptTokens, completion.CompletionTokens, cost, failed: false, cancellationToken)
                 .ConfigureAwait(false);
             return (completion.Text, null);
         }
         catch (AiServiceException ex)
         {
+            trace.ModelElapsed = Stopwatch.GetElapsedTime(started);
+            trace.Error = ex.Kind + ": " + ex.Message;
             LogModelFailed(logger, ex.Kind, ex.Message);
             await state.RecordAiCallAsync(null, null, 0, failed: true, cancellationToken).ConfigureAwait(false);
             if (ex.Kind is AiErrorKind.PaymentRequired or AiErrorKind.Unauthorized)

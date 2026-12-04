@@ -199,7 +199,7 @@ public sealed partial class MessageProcessor : IDisposable
                     await ShowInlineAsync(callback, "🔄 <b>Переиндексация…</b>\n\nПодождите немного.", null, cancellationToken).ConfigureAwait(false);
                 }
 
-                var reply = await _admin.HandleAsync(callback.Data, cancellationToken).ConfigureAwait(false);
+                var reply = await _admin.HandleAsync(callback.Data, callback.UserId, cancellationToken).ConfigureAwait(false);
                 await ShowInlineAsync(callback, reply.Text, reply.Markup, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -293,7 +293,7 @@ public sealed partial class MessageProcessor : IDisposable
             return;
         }
 
-        var menu = _admin.Menu();
+        var menu = await _admin.MenuAsync(message.UserId, cancellationToken).ConfigureAwait(false);
         await ShowMenuAsync(message, menu.Text, menu.Markup, cancellationToken).ConfigureAwait(false);
     }
 
@@ -377,6 +377,10 @@ public sealed partial class MessageProcessor : IDisposable
                 ? answer.Text + "\n\n" + AdminPanel.EmptyKnowledgeBaseHint
                 : answer.Text;
             await _sender.SendTextAsync(message.ChatId, reply, cancellationToken).ConfigureAwait(false);
+            if (answer.Trace is { } trace && await _admin.IsServiceInfoEnabledAsync(message.UserId, cancellationToken).ConfigureAwait(false))
+            {
+                await _sender.SendHtmlAsync(message.ChatId, ServiceInfoHtml(trace, answer.Kind), null, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -388,6 +392,12 @@ public sealed partial class MessageProcessor : IDisposable
             _activeUsers.TryRemove(message.UserId, out _);
         }
     }
+
+    /// <summary>The admin-only service footer: a separate message with an expandable quote.</summary>
+    internal static string ServiceInfoHtml(AnswerTrace trace, AnswerKind kind) =>
+        "<blockquote expandable>🛠 <b>Служебная информация</b>\n" +
+        string.Join("\n", AnswerTraceFormatter.Lines(trace, kind).Select(AdminPanel.H)) +
+        "</blockquote>";
 
     private static string CommandName(string text)
     {

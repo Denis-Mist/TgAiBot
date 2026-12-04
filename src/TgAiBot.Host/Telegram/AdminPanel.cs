@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.Extensions.Options;
 using Telegram.Bot.Types.ReplyMarkups;
 using TgAiBot.Core.Ai;
+using TgAiBot.Core.Answering;
 using TgAiBot.Core.Billing;
 using TgAiBot.Core.Configuration;
 using TgAiBot.Core.KnowledgeBase;
@@ -40,10 +41,16 @@ public sealed partial class AdminPanel(
         ? "🧠 ИИ сразу — вся база документов передаётся модели"
         : "💰 Экономия ИИ — сначала поиск, модели только найденные фрагменты";
 
-    public static InlineKeyboardMarkup MainMenu() => new(
+    public const string ServiceInfoButton = "🛠 Служебная информация";
+
+    /// <summary>bot.db settings key of the per-admin «service information» switch ("1" — on).</summary>
+    internal static string ServiceInfoKey(long userId) => "service_info:" + userId.ToString(CultureInfo.InvariantCulture);
+
+    public static InlineKeyboardMarkup MainMenu(bool serviceInfo = false) => new(
     [
         [InlineKeyboardButton.WithCallbackData("📊 Статус", "adm:status"), InlineKeyboardButton.WithCallbackData("📈 Статистика", "adm:stats")],
         [InlineKeyboardButton.WithCallbackData("🔀 Режим ответов", "adm:mode")],
+        [InlineKeyboardButton.WithCallbackData(ServiceInfoButton + (serviceInfo ? ": вкл ✅" : ": выкл"), "adm:svc")],
         [InlineKeyboardButton.WithCallbackData("📚 Документы", "adm:docs"), InlineKeyboardButton.WithCallbackData("📤 Загрузить", "adm:upload")],
         [InlineKeyboardButton.WithCallbackData("🔄 Переиндексировать", "adm:reindex")],
         [InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
@@ -62,16 +69,31 @@ public sealed partial class AdminPanel(
         [InlineKeyboardButton.WithCallbackData(BackButton, target), InlineKeyboardButton.WithCallbackData(HomeButton, HomeCallback)],
     ]);
 
-    public PanelReply Menu() => new("⚙️ <b>Админ-панель</b>\n\nВыберите действие:", MainMenu());
+    public async Task<PanelReply> MenuAsync(long userId, CancellationToken cancellationToken, string notice = "") => new(
+        "⚙️ <b>Админ-панель</b>\n\n" + notice + "Выберите действие:",
+        MainMenu(await IsServiceInfoEnabledAsync(userId, cancellationToken).ConfigureAwait(false)));
 
-    public async Task<PanelReply> HandleAsync(string data, CancellationToken cancellationToken)
+    /// <summary>
+    /// True when this user is an administrator and switched «Служебная информация» on (stored per admin in bot.db).
+    /// Regular users never get service information, whatever is stored.
+    /// </summary>
+    public async Task<bool> IsServiceInfoEnabledAsync(long userId, CancellationToken cancellationToken) =>
+        IsAdmin(userId) && await state.GetAsync(ServiceInfoKey(userId), cancellationToken).ConfigureAwait(false) == "1";
+
+    public async Task<PanelReply> HandleAsync(string data, long userId, CancellationToken cancellationToken)
     {
         var parts = data.Split(':');
         var action = parts.Length > 1 ? parts[1] : "menu";
         switch (action)
         {
             case "menu":
-                return Menu();
+                return await MenuAsync(userId, cancellationToken).ConfigureAwait(false);
+            case "svc":
+                var enable = !await IsServiceInfoEnabledAsync(userId, cancellationToken).ConfigureAwait(false);
+                await state.SetAsync(ServiceInfoKey(userId), enable ? "1" : null, cancellationToken).ConfigureAwait(false);
+                return await MenuAsync(userId, cancellationToken, enable
+                    ? "🛠 Служебная информация <b>включена</b> — только для вас: под каждым ответом будет блок с режимом, моделью, токенами, стоимостью, временем, фрагментами и проверкой. Обычные пользователи её не видят.\n\n"
+                    : "🛠 Служебная информация <b>выключена</b>.\n\n").ConfigureAwait(false);
             case "status":
                 return new PanelReply(await StatusAsync(cancellationToken).ConfigureAwait(false), Back());
             case "stats":
@@ -94,7 +116,7 @@ public sealed partial class AdminPanel(
                 var build = await library.ReindexAsync(cancellationToken).ConfigureAwait(false);
                 return new PanelReply($"🔄 <b>Переиндексация завершена</b>\n\nДокументов: {build.DocumentCount}, фрагментов: {build.ChunkCount}.", Back());
             default:
-                return Menu();
+                return await MenuAsync(userId, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -103,8 +125,9 @@ public sealed partial class AdminPanel(
         var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
         return new PanelReply(
                     $"🔀 <b>Режим ответов</b>\n\n{notice}Текущий режим:\n{H(ModeTitle(mode))}\n\n" +
-                    "🧠 ИИ сразу — надёжнее: модель видит все документы целиком (≈3–5 ₽ за вопрос у Alice AI LLM).\n" +
-                    "💰 Экономия ИИ — дешевле: модели уходят только найденные фрагменты, а если в документах ничего не найдено — модель не вызывается.",
+                    "🧠 ИИ сразу — надёжнее: модель видит все документы целиком (≈2,6 ₽ за вопрос у Alice AI LLM при текущей базе ≈5 100 входных токенов).\n" +
+                    "💰 Экономия ИИ — дешевле (≈0,25–0,9 ₽): модели уходят только найденные фрагменты, а если в документах ничего не найдено — модель не вызывается.\n\n" +
+                    "Точный расход по каждому ответу покажет 🛠 Служебная информация в админ-панели.",
                     new InlineKeyboardMarkup(
                     [
                         [InlineKeyboardButton.WithCallbackData((mode == AnswerMode.Full ? "✅ " : string.Empty) + "🧠 ИИ сразу", "adm:mode:Full")],
@@ -143,7 +166,7 @@ public sealed partial class AdminPanel(
         var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
         builder.Append("Режим: ").AppendLine(H(ModeTitle(mode)));
         builder.Append("Модель: ").AppendLine(ai.IsConfigured
-            ? $"подключена ({H(ai.ModelId)})"
+            ? $"подключена ({H(AnswerTraceFormatter.ShortModel(ai.ModelId))}, {aiOptions.Value.Api} API)"
             : "не подключена — задайте YANDEX_API_KEY и YANDEX_FOLDER_ID; пока бот отвечает фрагментами документов");
 
         builder.AppendLine();
@@ -189,7 +212,7 @@ public sealed partial class AdminPanel(
                $"Обращений к ИИ: {s.AiCalls} (ошибок: {s.AiErrors})\n" +
                $"Токенов: вход {s.PromptTokens:N0}, выход {s.CompletionTokens:N0}\n" +
                $"Оценка расходов: всего {s.CostRub:F2} ₽, в этом месяце {s.MonthCostRub:F2} ₽\n" +
-               $"(по ценам из настроек: {prices.InputPricePer1KTokensRub} ₽ / 1000 входных и {prices.OutputPricePer1KTokensRub} ₽ / 1000 выходных токенов; точная сумма — в биллинге Yandex Cloud)";
+               $"(по ценам из настроек: {prices.InputPricePer1KTokensRub} ₽ / 1000 входных ({prices.CachedInputPricePer1KTokensRub} ₽ из кэша) и {prices.OutputPricePer1KTokensRub} ₽ / 1000 выходных токенов; точная сумма — в биллинге Yandex Cloud)";
     }
 
     /// <summary>Documents per page of the admin document list.</summary>

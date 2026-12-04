@@ -8,8 +8,8 @@ public sealed record ChatMessage(string Role, string Content)
     public static ChatMessage User(string content) => new("user", content);
 }
 
-/// <summary>Model answer with token usage (when the API reports it).</summary>
-public sealed record AiCompletion(string Text, int? PromptTokens, int? CompletionTokens);
+/// <summary>Model answer with token usage (when the API reports it). Cached tokens are part of the prompt tokens.</summary>
+public sealed record AiCompletion(string Text, int? PromptTokens, int? CompletionTokens, int? CachedTokens = null, int? ReasoningTokens = null);
 
 public enum AiErrorKind
 {

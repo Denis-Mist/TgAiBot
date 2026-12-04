@@ -3,6 +3,7 @@ using TgAiBot.Core;
 using TgAiBot.Core.Ai;
 using TgAiBot.Core.Answering;
 using TgAiBot.Core.KnowledgeBase;
+using TgAiBot.Core.State;
 using TgAiBot.Host;
 using TgAiBot.Host.Infrastructure;
 using TgAiBot.Host.Telegram;
@@ -10,7 +11,7 @@ using TgAiBot.Host.Telegram;
 // Usage:
 //   TgAiBot.Host                  — run the Telegram bot (long polling) and the /health endpoint
 //   TgAiBot.Host index [--force]  — build the knowledge base index and exit
-//   TgAiBot.Host ask "вопрос"     — answer one question in the console and exit
+//   TgAiBot.Host ask "вопрос" [--mode=full|economy] [--trace] — answer one question in the console (with service info) and exit
 Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateBootstrapLogger();
 try
 {
@@ -76,10 +77,26 @@ static async Task<int> RunCliAsync(string[] args)
         return 0;
     }
 
+    // ask "вопрос" [--mode=full|economy] [--trace]: --mode switches the answer mode stored in this DATA_DIR's bot.db.
+    if (args.FirstOrDefault(a => a.StartsWith("--mode=", StringComparison.Ordinal)) is { } modeArg)
+    {
+        var mode = modeArg["--mode=".Length..].ToLowerInvariant() == "full" ? AnswerMode.Full : AnswerMode.Economy;
+        await host.Services.GetRequiredService<IBotState>().SetModeAsync(mode, CancellationToken.None);
+    }
+
     var question = string.Join(' ', args.Skip(1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)));
     var answer = await host.Services.GetRequiredService<IAnswerService>().AnswerAsync(question, CancellationToken.None);
     Console.WriteLine($"[{answer.Kind}]");
     Console.WriteLine(answer.Text);
+    if (args.Contains("--trace") && answer.Trace is { } trace)
+    {
+        Console.WriteLine("---");
+        foreach (var line in AnswerTraceFormatter.Lines(trace, answer.Kind))
+        {
+            Console.WriteLine(line);
+        }
+    }
+
     return 0;
 }
 
