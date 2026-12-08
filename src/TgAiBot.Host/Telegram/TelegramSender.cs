@@ -65,17 +65,27 @@ public sealed partial class TelegramSender(
         return lastId;
     }
 
-    public async Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken)
+    public Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken) =>
+        SendHtmlCoreAsync(chatId, Truncate(html), markup, retry: true, cancellationToken);
+
+    private async Task<int?> SendHtmlCoreAsync(
+        long chatId, string html, ReplyMarkup? markup, bool retry, CancellationToken cancellationToken)
     {
-        html = Truncate(html);
         try
         {
             return (await bot.SendMessage(chatId, html, ParseMode.Html, replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false)).Id;
         }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 429 && retry)
+        {
+            var seconds = Math.Clamp(ex.Parameters?.RetryAfter ?? 1, 1, MaxRetryAfterSeconds);
+            LogRateLimited(logger, seconds);
+            await Task.Delay(TimeSpan.FromSeconds(seconds), cancellationToken).ConfigureAwait(false);
+            return await SendHtmlCoreAsync(chatId, html, markup, retry: false, cancellationToken).ConfigureAwait(false);
+        }
         catch (ApiRequestException ex) when (ex.ErrorCode == 400 && IsParseError(ex))
         {
             LogSendFailed(logger, ex.ErrorCode, Mask(ex.Message));
-            return (await bot.SendMessage(chatId, StripHtml(html), replyMarkup: markup, cancellationToken: cancellationToken).ConfigureAwait(false)).Id;
+            return await TrySendAsync(chatId, StripHtml(html), markup, retry: true, cancellationToken).ConfigureAwait(false);
         }
         catch (ApiRequestException ex) when (ex.ErrorCode == 403)
         {
@@ -145,7 +155,84 @@ public sealed partial class TelegramSender(
     private static bool IsParseError(ApiRequestException ex) =>
         ex.Message.Contains("parse entities", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("can't parse", StringComparison.OrdinalIgnoreCase);
 
-    private static string Truncate(string html) => html.Length <= MaxMessageLength ? html : html[..(MaxMessageLength - 1)] + "…";
+    /// <summary>
+    /// Keeps a long HTML screen inside Telegram's limit without cutting a tag or a surrogate pair in half.
+    /// An opened blockquote or bold tag is closed; if that still does not fit, the tags are dropped.
+    /// </summary>
+    internal static string Truncate(string html)
+    {
+        if (html.Length <= MaxMessageLength)
+        {
+            return html;
+        }
+
+        // Leave room for an ellipsis and a closing blockquote, the longest tag these screens open.
+        var cut = MaxMessageLength - 1 - "</blockquote>".Length;
+        if (cut < 1)
+        {
+            cut = MaxMessageLength - 1;
+        }
+
+        if (char.IsHighSurrogate(html[cut - 1]))
+        {
+            cut--;
+        }
+
+        var openBracket = html.LastIndexOf('<', cut - 1);
+        var closeBracket = html.LastIndexOf('>', cut - 1);
+        if (openBracket > closeBracket)
+        {
+            cut = openBracket;
+        }
+
+        var text = (cut <= 0 ? string.Empty : html[..cut]).TrimEnd() + "…";
+        text = CloseTag(text, "<b>", "</b>");
+        text = CloseTag(text, "<blockquote", "</blockquote>");
+        if (text.Length <= MaxMessageLength)
+        {
+            return text;
+        }
+
+        var plain = StripHtml(html);
+        return plain.Length <= MaxMessageLength ? plain : CutPlain(plain);
+    }
+
+    private static string CutPlain(string plain)
+    {
+        var cut = MaxMessageLength - 1;
+        if (cut > 0 && cut < plain.Length && char.IsHighSurrogate(plain[cut - 1]))
+        {
+            cut--;
+        }
+
+        return (cut <= 0 ? string.Empty : plain[..cut]) + "…";
+    }
+
+    private static string CloseTag(string text, string open, string close)
+    {
+        var opened = Count(text, open);
+        var closed = Count(text, close);
+        while (closed < opened && text.Length + close.Length <= MaxMessageLength)
+        {
+            text += close;
+            closed++;
+        }
+
+        return text;
+    }
+
+    private static int Count(string text, string value)
+    {
+        var count = 0;
+        var start = 0;
+        while ((start = text.IndexOf(value, start, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            count++;
+            start += value.Length;
+        }
+
+        return count;
+    }
 
     /// <summary>Plain-text version of an HTML screen (used when Telegram rejects the markup).</summary>
     internal static string StripHtml(string html) =>
@@ -254,6 +341,21 @@ public sealed partial class TelegramSender(
             if (cut < maxLength / 2)
             {
                 cut = maxLength;
+            }
+
+            // A cut that lands on the second half of an emoji would make Telegram reject the part.
+            if (cut > 0 && cut < rest.Length && char.IsHighSurrogate(rest[cut - 1]))
+            {
+                cut--;
+            }
+
+            if (cut <= 0)
+            {
+                cut = Math.Min(maxLength, rest.Length);
+                if (cut < rest.Length && char.IsHighSurrogate(rest[cut - 1]))
+                {
+                    cut++;
+                }
             }
 
             parts.Add(rest[..cut].TrimEnd());

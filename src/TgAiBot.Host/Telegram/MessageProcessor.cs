@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Telegram.Bot.Types.ReplyMarkups;
 using TgAiBot.Core.Answering;
 using TgAiBot.Host.Configuration;
+using TgAiBot.Host.Infrastructure;
 
 namespace TgAiBot.Host.Telegram;
 
@@ -18,7 +19,7 @@ public sealed record IncomingMessage(
     string? LastName = null,
     string? Username = null,
     int? ReplyToMessageId = null,
-    bool HasPhoto = false);
+    bool HasMedia = false);
 
 /// <summary>A file sent to the bot.</summary>
 public sealed record IncomingDocument(string FileId, string? FileName, long? Size);
@@ -83,6 +84,7 @@ public sealed partial class MessageProcessor : IDisposable
     private readonly TimeProvider _time;
     private readonly IReadOnlyList<string> _faq;
     private readonly ILogger<MessageProcessor> _logger;
+    private readonly string? _botToken;
     private readonly ConcurrentDictionary<long, byte> _activeUsers = new();
 
     /// <summary>The last menu/screen message per chat: replaced (old one deleted) when the next menu is shown. In memory: after a restart the old screens simply stay.</summary>
@@ -112,6 +114,7 @@ public sealed partial class MessageProcessor : IDisposable
         _feedbackOptions = feedbackOptions.Value;
         _time = timeProvider;
         _faq = options.Value.Faq;
+        _botToken = options.Value.BotToken;
         _logger = logger;
         var perMinute = options.Value.UserRequestsPerMinute;
         _userLimiter = PartitionedRateLimiter.Create<long, long>(userId => RateLimitPartition.GetSlidingWindowLimiter(
@@ -127,9 +130,50 @@ public sealed partial class MessageProcessor : IDisposable
         _concurrency = new SemaphoreSlim(options.Value.MaxConcurrentRequests);
     }
 
-    public async Task ProcessAsync(IncomingMessage message, CancellationToken cancellationToken)
+    public Task ProcessAsync(IncomingMessage message, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(message);
+        return GuardAsync(message.ChatId, message.UserId, null, ct => HandleIncomingAsync(message, ct), cancellationToken);
+    }
+
+    public Task HandleCallbackAsync(IncomingCallback callback, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return GuardAsync(callback.ChatId, callback.UserId, callback.CallbackId, ct => HandleCallbackCoreAsync(callback, ct), cancellationToken);
+    }
+
+    /// <summary>
+    /// Unexpected failures (database, sender) must not disappear: the user sees an error, and the polling loop
+    /// does not keep a faulted task. Shutdown cancellation is left to the host.
+    /// </summary>
+    private async Task GuardAsync(
+        long chatId, long userId, string? callbackId, Func<CancellationToken, Task> action, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await action(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            LogFailed(_logger, ex.GetType().Name, Mask(ex.Message));
+            if (callbackId is not null)
+            {
+                await _sender.AnswerCallbackAsync(callbackId, null, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            try
+            {
+                await SendWithKeyboardAsync(chatId, userId, ErrorText, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception nested) when (nested is not OperationCanceledException)
+            {
+                LogFailed(_logger, nested.GetType().Name, Mask(nested.Message));
+            }
+        }
+    }
+
+    private async Task HandleIncomingAsync(IncomingMessage message, CancellationToken cancellationToken)
+    {
         var isAdmin = _admin.IsAdmin(message.UserId);
         if (isAdmin && await TryHandleNativeAdminReplyAsync(message, cancellationToken).ConfigureAwait(false))
         {
@@ -185,9 +229,8 @@ public sealed partial class MessageProcessor : IDisposable
         await AnswerQuestionAsync(message.ChatId, message.UserId, text, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task HandleCallbackAsync(IncomingCallback callback, CancellationToken cancellationToken)
+    private async Task HandleCallbackCoreAsync(IncomingCallback callback, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(callback);
         var isAdmin = _admin.IsAdmin(callback.UserId);
         if (callback.Data.StartsWith("adm:", StringComparison.Ordinal) && !isAdmin)
         {
@@ -267,7 +310,7 @@ public sealed partial class MessageProcessor : IDisposable
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                LogFailed(_logger, ex.GetType().Name, ex.Message);
+                LogFailed(_logger, ex.GetType().Name, Mask(ex.Message));
                 await ShowInlineAsync(callback, "⚠️ " + AdminPanel.H(ErrorText), Menus.HomeOnly(), CancellationToken.None).ConfigureAwait(false);
             }
         }
@@ -433,7 +476,7 @@ public sealed partial class MessageProcessor : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            LogFailed(_logger, ex.GetType().Name, ex.Message);
+            LogFailed(_logger, ex.GetType().Name, Mask(ex.Message));
             text = "⛔ Не удалось загрузить файл: " + AdminPanel.H(ex.Message);
         }
 
@@ -493,7 +536,7 @@ public sealed partial class MessageProcessor : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            LogFailed(_logger, ex.GetType().Name, ex.Message);
+            LogFailed(_logger, ex.GetType().Name, Mask(ex.Message));
             await SendWithKeyboardAsync(message.ChatId, message.UserId, ErrorText, CancellationToken.None).ConfigureAwait(false);
         }
         finally
@@ -512,6 +555,8 @@ public sealed partial class MessageProcessor : IDisposable
         return "🛠 <b>Служебная информация</b>\n" + AdminPanel.H(lines[0]) +
                "\n<blockquote expandable>" + string.Join("\n", lines.Skip(1).Select(AdminPanel.H)) + "</blockquote>";
     }
+
+    private string Mask(string? message) => SecretMasker.Apply(message, _botToken);
 
     private static string CommandName(string text)
     {

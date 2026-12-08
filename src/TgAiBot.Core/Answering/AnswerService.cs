@@ -41,7 +41,7 @@ public sealed partial class AnswerService(
     private readonly AnsweringOptions _answering = answeringOptions.Value;
     private (string Version, IReadOnlyList<ContextFragment> Fragments, string Prompt)? _full;
 
-    public async Task<AnswerResult> AnswerAsync(string question, CancellationToken cancellationToken)
+    public async Task<AnswerResult> AnswerAsync(string question, CancellationToken cancellationToken, AnswerMode? mode = null)
     {
         question = (question ?? string.Empty).Trim();
         if (question.Length == 0)
@@ -66,10 +66,10 @@ public sealed partial class AnswerService(
 
         var started = Stopwatch.GetTimestamp();
         await state.RecordQuestionAsync(cancellationToken).ConfigureAwait(false);
-        var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
+        var selectedMode = mode ?? await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
         var trace = new AnswerTrace
         {
-            Mode = mode,
+            Mode = selectedMode,
             Model = ai.IsConfigured ? ai.ModelId : null,
             FragmentsTotal = knowledgeBase.Current.Chunks.Count,
         };
@@ -81,15 +81,15 @@ public sealed partial class AnswerService(
             return new AnswerResult(AnswerTexts.SourcesNotShown, AnswerKind.Generated) { Trace = trace };
         }
 
-        var full = mode == AnswerMode.Full ? FullContext() : null;
-        if (mode == AnswerMode.Full && full is null)
+        var full = selectedMode == AnswerMode.Full ? FullContext() : null;
+        if (selectedMode == AnswerMode.Full && full is null)
         {
             LogFullContextTooLarge(logger, _answering.MaxFullContextChars);
         }
 
         var result = full is not null && ai.IsConfigured
             ? await AnswerWithFullContextAsync(question, full.Value, trace, cancellationToken).ConfigureAwait(false)
-            : await AnswerWithSearchAsync(question, mode, trace, cancellationToken).ConfigureAwait(false);
+            : await AnswerWithSearchAsync(question, selectedMode, trace, cancellationToken).ConfigureAwait(false);
         trace.Elapsed = Stopwatch.GetElapsedTime(started);
         trace.FromCache = result.FromCache;
         return result with { Trace = trace };

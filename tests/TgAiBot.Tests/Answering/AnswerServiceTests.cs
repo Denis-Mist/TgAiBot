@@ -37,6 +37,19 @@ public class AnswerServiceTests(KnowledgeBaseFixture fixture) : IClassFixture<Kn
     }
 
     [Fact]
+    public async Task Mode_override_does_not_change_the_stored_mode()
+    {
+        var ai = new FakeAiService(_ => "В предоставленных документах нет информации по этому вопросу.");
+        var service = Create(ai, mode: AnswerMode.Full);
+        var ct = TestContext.Current.CancellationToken;
+
+        var result = await service.AnswerAsync("Есть ли общежитие?", ct, AnswerMode.Economy);
+
+        Assert.Equal(AnswerMode.Economy, result.Trace!.Mode);
+        Assert.Equal(AnswerMode.Full, await State.GetModeAsync(ct));
+    }
+
+    [Fact]
     public async Task Full_mode_sends_the_whole_knowledge_base_as_stable_system_message()
     {
         var ai = new FakeAiService(_ => "Практика — в Минпромторге [16].");

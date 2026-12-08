@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using TgAiBot.Core;
 
 namespace TgAiBot.Host.Telegram;
 
@@ -69,7 +70,7 @@ public static class FeedbackFormatter
 
     public static string AdminNotice(FeedbackMessage message)
     {
-        var when = message.Created.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
+        var when = MoscowTime.Format(message.Created, "dd.MM.yyyy HH:mm");
         var nick = string.IsNullOrWhiteSpace(message.Username) ? "нет username" : "@" + message.Username;
         var body = new StringBuilder()
             .Append("✉️ <b>Обращение #").Append(message.Id).AppendLine("</b>")

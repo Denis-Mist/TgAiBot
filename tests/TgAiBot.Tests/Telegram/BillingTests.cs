@@ -65,6 +65,27 @@ public class BillingTests
     }
 
     [Fact]
+    public async Task Budget_alert_uses_the_moscow_month_of_the_spend_counter()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 31, 22, 0, 0, TimeSpan.Zero));
+        var options = TestEnvironment.KnowledgeBaseOptions();
+        var alerts = new RecordingAlerts();
+        using var state = new BotStateStore(Options.Create(options), clock);
+        var monitor = new BalanceMonitorService(
+            new YandexBillingClient(new HttpClient(), Options.Create(new BillingOptions()), clock),
+            state, alerts, Options.Create(new BillingOptions { MonthlyBudgetRub = 100 }), clock, NullLogger<BalanceMonitorService>.Instance);
+        var ct = TestContext.Current.CancellationToken;
+
+        await state.RecordAiCallAsync(1000, 100, 90, false, ct);
+        await monitor.CheckOnceAsync(ct);
+
+        Assert.Single(alerts.Messages);
+        Assert.Equal("1", await state.GetAsync("budget:2027-01:80", ct));
+        Assert.Null(await state.GetAsync("budget:2026-12:80", ct));
+        File.Delete(options.StateDatabasePath);
+    }
+
+    [Fact]
     public async Task Budget_fallback_alerts_at_80_and_100_percent_once()
     {
         var alerts = new RecordingAlerts();

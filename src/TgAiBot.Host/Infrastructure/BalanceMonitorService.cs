@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Options;
+using TgAiBot.Core;
 using TgAiBot.Core.Billing;
 using TgAiBot.Core.Configuration;
 using TgAiBot.Core.State;
@@ -92,7 +93,7 @@ public sealed partial class BalanceMonitorService(
     private async Task CheckBudgetAsync(BillingOptions settings, CancellationToken cancellationToken)
     {
         var statistics = await state.GetStatisticsAsync(cancellationToken).ConfigureAwait(false);
-        var month = timeProvider.GetLocalNow().ToString("yyyy-MM", CultureInfo.InvariantCulture);
+        var month = MoscowTime.YearMonth(timeProvider);
         foreach (var percent in new[] { 100, 80 })
         {
             if (statistics.MonthCostRub < settings.MonthlyBudgetRub * percent / 100.0)

@@ -44,7 +44,7 @@ public class FeedbackTests(KnowledgeBaseFixture fixture) : IClassFixture<Knowled
     {
         public int Calls;
 
-        public Task<AnswerResult> AnswerAsync(string question, CancellationToken cancellationToken)
+        public Task<AnswerResult> AnswerAsync(string question, CancellationToken cancellationToken, AnswerMode? mode = null)
         {
             Interlocked.Increment(ref Calls);
             return Task.FromResult(new AnswerResult("ai:" + question, AnswerKind.Generated));
@@ -197,6 +197,23 @@ public class FeedbackTests(KnowledgeBaseFixture fixture) : IClassFixture<Knowled
     }
 
     [Fact]
+    public async Task Admin_session_reply_with_media_is_refused_and_the_ticket_stays_open()
+    {
+        var (processor, store, sender, answers, _) = Create();
+        var ct = TestContext.Current.CancellationToken;
+        await processor.ProcessAsync(UserText(Menus.FeedbackButton), ct);
+        await processor.ProcessAsync(UserText("Нужна помощь"), ct);
+        sender.Messages.Clear();
+        await processor.HandleCallbackAsync(new IncomingCallback("r", AdminA, AdminA, "fb:reply:1"), ct);
+        await processor.ProcessAsync(new IncomingMessage(AdminA, AdminA, "смотрите видео", HasMedia: true), ct);
+
+        Assert.Equal(0, answers.Calls);
+        Assert.Contains(sender.Messages, m => m.ChatId == AdminA && m.Text == FeedbackFormatter.ReplyEmpty);
+        Assert.DoesNotContain(sender.Messages, m => m.ChatId == UserChat);
+        Assert.Equal(1, await store.CountUnansweredAsync(ct));
+    }
+
+    [Fact]
     public async Task Admin_reply_button_and_native_reply_are_delivered_to_the_user()
     {
         var (processor, store, sender, answers, _) = Create();
@@ -227,6 +244,25 @@ public class FeedbackTests(KnowledgeBaseFixture fixture) : IClassFixture<Knowled
         Assert.Equal(0, answers2.Calls);
         Assert.Contains(sender2.Messages, m => m.ChatId == UserChat && m.Text.Contains("Ответ реплаем", StringComparison.Ordinal));
         Assert.Equal(0, await store2.CountUnansweredAsync(ct));
+    }
+
+    [Fact]
+    public async Task Native_reply_with_a_photo_is_refused_and_the_ticket_stays_open()
+    {
+        var (processor, store, sender, answers, _) = Create();
+        var ct = TestContext.Current.CancellationToken;
+        await processor.ProcessAsync(UserText(Menus.FeedbackButton), ct);
+        await processor.ProcessAsync(UserText("Нужна помощь"), ct);
+        var forward = sender.Sent.First(s => s.ChatId == AdminA && s.Text.Contains("Обращение #", StringComparison.Ordinal));
+        sender.Messages.Clear();
+
+        await processor.ProcessAsync(new IncomingMessage(
+            AdminA, AdminA, "смотри фото", MessageId: 80, ReplyToMessageId: forward.MessageId, HasMedia: true), ct);
+
+        Assert.Equal(0, answers.Calls);
+        Assert.Contains(sender.Messages, m => m.ChatId == AdminA && m.Text == FeedbackFormatter.ReplyEmpty);
+        Assert.DoesNotContain(sender.Messages, m => m.ChatId == UserChat);
+        Assert.Equal(1, await store.CountUnansweredAsync(ct));
     }
 
     [Fact]

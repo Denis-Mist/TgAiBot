@@ -85,6 +85,14 @@ public sealed partial class TelegramPollingService(
                     {
                         var document = message.Document is { } d ? new IncomingDocument(d.FileId, d.FileName, d.FileSize) : null;
                         var from = message.From;
+                        var hasMedia = message.Photo is { Length: > 0 }
+                            || document is not null
+                            || message.Video is not null
+                            || message.Animation is not null
+                            || message.Audio is not null
+                            || message.Voice is not null
+                            || message.VideoNote is not null
+                            || message.Sticker is not null;
                         Track(processor.ProcessAsync(
                             new IncomingMessage(
                                 message.Chat.Id,
@@ -96,7 +104,7 @@ public sealed partial class TelegramPollingService(
                                 from?.LastName,
                                 from?.Username,
                                 message.ReplyToMessage?.Id,
-                                message.Photo is { Length: > 0 }), stoppingToken));
+                                hasMedia), stoppingToken));
                     }
                     else if (update.CallbackQuery is { Data: { } data, Message: { } source } callback)
                     {
@@ -135,6 +143,12 @@ public sealed partial class TelegramPollingService(
         task.ContinueWith(
             t =>
             {
+                if (t.IsFaulted)
+                {
+                    var error = t.Exception?.GetBaseException();
+                    LogPollingError(logger, error?.GetType().Name ?? "Exception", SecretMasker.Apply(error?.Message, options.Value.BotToken));
+                }
+
                 lock (_runningLock)
                 {
                     _running.Remove(t);

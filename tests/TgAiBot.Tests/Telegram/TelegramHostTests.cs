@@ -39,8 +39,23 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
         private int _nextId = 100;
 
+        /// <summary>The next this many sends throw, so the processor's error path can be tested.</summary>
+        public int FailSendCount { get; set; }
+
+        private void FailSendIfRequested()
+        {
+            if (FailSendCount <= 0)
+            {
+                return;
+            }
+
+            FailSendCount--;
+            throw new InvalidOperationException("telegram down");
+        }
+
         public Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken)
         {
+            FailSendIfRequested();
             if (UndeliverableChatId == chatId)
             {
                 return Task.FromResult<int?>(null);
@@ -87,6 +102,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
         public Task<int?> SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
         {
+            FailSendIfRequested();
             if (UndeliverableChatId == chatId)
             {
                 return Task.FromResult<int?>(null);
@@ -142,7 +158,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
     {
         public int Calls;
 
-        public Task<AnswerResult> AnswerAsync(string question, CancellationToken cancellationToken)
+        public Task<AnswerResult> AnswerAsync(string question, CancellationToken cancellationToken, AnswerMode? mode = null)
         {
             Interlocked.Increment(ref Calls);
             return answer(question);
@@ -543,6 +559,42 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
     }
 
     [Fact]
+    public async Task Unexpected_send_failure_is_reported_instead_of_escaping()
+    {
+        var sender = new RecordingSender { FailSendCount = 1 };
+        using var processor = Create(new StubAnswers(_ => throw new InvalidOperationException("should not be asked")), sender);
+
+        await processor.ProcessAsync(new IncomingMessage(1, 2, "/start"), TestContext.Current.CancellationToken);
+
+        Assert.Contains(MessageProcessor.ErrorText, sender.Messages.Select(m => m.Text));
+    }
+
+    [Fact]
+    public void Long_html_is_cut_outside_tags_and_closed()
+    {
+        var body = new string('я', 5000);
+        var html = "<b>Заголовок</b>\n<blockquote expandable>" + body + "</blockquote>";
+        var cut = TelegramSender.Truncate(html);
+
+        Assert.True(cut.Length <= TelegramSender.MaxMessageLength);
+        Assert.EndsWith("</blockquote>", cut, StringComparison.Ordinal);
+        Assert.Contains("</b>", cut, StringComparison.Ordinal);
+        Assert.DoesNotContain("<blockquote expandable>" + body, cut, StringComparison.Ordinal);
+
+        var emoji = new string('а', 4094) + "\U0001F6E0" + "хвост";
+        var emojiCut = TelegramSender.Truncate(emoji);
+        Assert.True(emojiCut.Length <= TelegramSender.MaxMessageLength);
+        Assert.DoesNotContain("\U0001F6E0", emojiCut, StringComparison.Ordinal);
+        for (var i = 0; i < emojiCut.Length; i++)
+        {
+            if (char.IsHighSurrogate(emojiCut[i]))
+            {
+                Assert.True(i + 1 < emojiCut.Length && char.IsLowSurrogate(emojiCut[i + 1]));
+            }
+        }
+    }
+
+    [Fact]
     public void Long_text_is_split_within_telegram_limit_on_boundaries()
     {
         var paragraph = string.Join(' ', Enumerable.Repeat("слово", 300));
@@ -556,6 +608,26 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.Equal(text.Replace("\n", string.Empty, StringComparison.Ordinal).Replace(" ", string.Empty, StringComparison.Ordinal),
             string.Concat(parts).Replace("\n", string.Empty, StringComparison.Ordinal).Replace(" ", string.Empty, StringComparison.Ordinal));
         Assert.Equal(["коротко"], TelegramSender.Split("коротко", 4096));
+
+        var emoji = new string('б', 4095) + "\U0001F6E0" + new string('в', 80);
+        var emojiParts = TelegramSender.Split(emoji, TelegramSender.MaxMessageLength);
+        Assert.Contains("\U0001F6E0", string.Concat(emojiParts), StringComparison.Ordinal);
+        Assert.All(emojiParts, part =>
+        {
+            Assert.True(part.Length <= TelegramSender.MaxMessageLength);
+            for (var i = 0; i < part.Length; i++)
+            {
+                if (char.IsHighSurrogate(part[i]))
+                {
+                    Assert.True(i + 1 < part.Length && char.IsLowSurrogate(part[i + 1]));
+                }
+
+                if (char.IsLowSurrogate(part[i]))
+                {
+                    Assert.True(i > 0 && char.IsHighSurrogate(part[i - 1]));
+                }
+            }
+        });
     }
 
     [Fact]

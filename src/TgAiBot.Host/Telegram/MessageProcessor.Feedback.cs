@@ -66,7 +66,9 @@ public sealed partial class MessageProcessor
         }
 
         var text = message.Text?.Trim();
-        if (string.IsNullOrEmpty(text) || text.StartsWith('/'))
+        // A photo or file is not delivered to the user. Reject it the same way as a reply typed in the session,
+        // otherwise a caption would be sent alone and the ticket would look answered.
+        if (message.HasMedia || string.IsNullOrEmpty(text) || text.StartsWith('/'))
         {
             await SendWithKeyboardAsync(message.ChatId, message.UserId, FeedbackFormatter.ReplyEmpty, cancellationToken).ConfigureAwait(false);
             return true;
@@ -153,7 +155,7 @@ public sealed partial class MessageProcessor
 
     private async Task SubmitFeedbackAsync(IncomingMessage message, CancellationToken cancellationToken)
     {
-        var hasMedia = message.HasPhoto || message.Document is not null;
+        var hasMedia = message.HasMedia;
         var text = message.Text?.Trim();
         if (string.IsNullOrEmpty(text))
         {
@@ -215,7 +217,7 @@ public sealed partial class MessageProcessor
     private async Task SubmitAdminReplyAsync(IncomingMessage message, FeedbackSession session, CancellationToken cancellationToken)
     {
         var text = message.Text?.Trim();
-        if (string.IsNullOrEmpty(text) || message.Document is not null || message.HasPhoto)
+        if (string.IsNullOrEmpty(text) || message.HasMedia)
         {
             await SendWithKeyboardAsync(message.ChatId, message.UserId, FeedbackFormatter.ReplyEmpty, cancellationToken).ConfigureAwait(false);
             return;

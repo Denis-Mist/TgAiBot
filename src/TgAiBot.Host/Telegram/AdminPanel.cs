@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
 using Telegram.Bot.Types.ReplyMarkups;
+using TgAiBot.Core;
 using TgAiBot.Core.Ai;
 using TgAiBot.Core.Answering;
 using TgAiBot.Core.Billing;
@@ -178,7 +179,7 @@ public sealed partial class AdminPanel(
         var rows = new List<InlineKeyboardButton[]>();
         foreach (var item in recent)
         {
-            var when = item.Created.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM HH:mm", CultureInfo.InvariantCulture);
+            var when = MoscowTime.Format(item.Created, "dd.MM HH:mm");
             var who = H(FeedbackFormatter.ShortName(item));
             var preview = H(FeedbackFormatter.Preview(item.Text, 80));
             var status = item.Answered is null ? "не отвечено" : "отвечено";
@@ -237,7 +238,7 @@ public sealed partial class AdminPanel(
             builder.Append("Баланс Yandex Cloud: ").AppendLine(H(balance) is { Length: > 0 } b ? b : "ещё не проверялся");
             if (checkedAt is not null && DateTimeOffset.TryParse(checkedAt, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
             {
-                builder.Append("Проверен: ").Append(at.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM HH:mm", CultureInfo.InvariantCulture)).AppendLine(" (МСК)");
+                builder.Append("Проверен: ").Append(MoscowTime.Format(at, "dd.MM HH:mm")).AppendLine(" (МСК)");
             }
 
             if (error is not null)

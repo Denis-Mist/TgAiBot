@@ -1,4 +1,3 @@
-using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Options;
 using TgAiBot.Core.Configuration;
@@ -132,12 +131,8 @@ public sealed class BotStateStore(IOptions<KnowledgeBaseOptions> options, TimePr
             Long("completion_tokens"), values.GetValueOrDefault("cost_rub"), values.GetValueOrDefault(MonthKey()));
     }
 
-    /// <summary>
-    /// Key of the current month's spend counter, e.g. «cost_rub:2026-12».
-    /// The month follows Moscow time (UTC+3, no DST), the same clock the admin panel shows, not the machine's time zone.
-    /// </summary>
-    public string MonthKey() =>
-        "cost_rub:" + timeProvider.GetUtcNow().ToOffset(TimeSpan.FromHours(3)).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+    /// <summary>Key of the current month's spend counter, e.g. «cost_rub:2026-12». The month is Moscow time.</summary>
+    public string MonthKey() => "cost_rub:" + MoscowTime.YearMonth(timeProvider);
 
     private async Task AddAsync(IReadOnlyList<(string Key, double Delta)> deltas, CancellationToken cancellationToken)
     {

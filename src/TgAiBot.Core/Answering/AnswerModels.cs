@@ -136,5 +136,6 @@ public static class AnswerTexts
 /// <summary>Answers a user question strictly from the knowledge base.</summary>
 public interface IAnswerService
 {
-    Task<AnswerResult> AnswerAsync(string question, CancellationToken cancellationToken);
+    /// <param name="mode">When set, answers in this mode without writing it to the stored bot mode.</param>
+    Task<AnswerResult> AnswerAsync(string question, CancellationToken cancellationToken, AnswerMode? mode = null);
 }
