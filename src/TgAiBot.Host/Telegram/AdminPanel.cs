@@ -27,6 +27,7 @@ public sealed partial class AdminPanel(
     IOptions<BillingOptions> billingOptions,
     IOptions<YandexAiOptions> aiOptions,
     IOptions<FeedbackOptions> feedbackOptions,
+    IOptions<SearchOptions> searchOptions,
     IKnowledgeBaseProvider knowledgeBase,
     DocumentLibrary library,
     IBotState state,
@@ -147,10 +148,13 @@ public sealed partial class AdminPanel(
     private async Task<PanelReply> ModeScreenAsync(string notice, CancellationToken cancellationToken)
     {
         var mode = await state.GetModeAsync(cancellationToken).ConfigureAwait(false);
+        var economy = searchOptions.Value.EconomyFallbackToFull
+            ? "💰 Экономия ИИ — дешевле, когда поиск находит фрагменты (≈0,25–0,9 ₽): модели уходят только они. Если поиск ничего не нашёл, вопрос обрабатывается как в режиме «ИИ сразу» (вся база документов)."
+            : "💰 Экономия ИИ — дешевле (≈0,25–0,9 ₽): модели уходят только найденные фрагменты. Если поиск ничего не нашёл, модель не вызывается и бот отвечает, что в документах нет информации.";
         return new PanelReply(
                     $"🔀 <b>Режим ответов</b>\n\n{notice}Текущий режим:\n{H(ModeTitle(mode))}\n\n" +
                     "🧠 ИИ сразу — надёжнее: модель видит все документы целиком (≈2,6 ₽ за вопрос у Alice AI LLM при текущей базе ≈5 100 входных токенов).\n" +
-                    "💰 Экономия ИИ — дешевле (≈0,25–0,9 ₽): модели уходят только найденные фрагменты, а если в документах ничего не найдено — модель не вызывается.\n\n" +
+                    economy + "\n\n" +
                     "Точный расход по каждому ответу покажет 🛠 Служебная информация в админ-панели.",
                     new InlineKeyboardMarkup(
                     [

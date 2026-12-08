@@ -34,7 +34,7 @@ public sealed partial class MessageProcessor : IDisposable
 {
     public const string StartText = """
         Здравствуйте! Я помогаю абитуриентам разобраться в образовательной программе «Менеджмент организации» ГУУ.
-        Отвечаю только по официальным материалам программы (буклет и презентация) и всегда указываю источник — слайд или страницу.
+        Отвечаю только по официальным материалам программы (буклет и презентация). Ссылки на документы, слайды и страницы не показываю.
 
         Примеры вопросов:
         • Сколько бюджетных мест?
@@ -63,7 +63,7 @@ public sealed partial class MessageProcessor : IDisposable
 
     public const string NonTextText = "Я понимаю только текстовые вопросы. Напишите, пожалуйста, вопрос текстом.";
 
-    public const string UnknownCommandText = "Такой команды нет. Доступны /start, /help и /reset — или просто напишите вопрос.";
+    public const string UnknownCommandText = "Такой команды нет. Доступны /start, /help, /faq, /about и /reset — или просто напишите вопрос.";
 
     public const string BusyText = "Я ещё отвечаю на ваш предыдущий вопрос — пожалуйста, подождите.";
 

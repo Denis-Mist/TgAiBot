@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.Time.Testing;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -32,6 +33,14 @@ public class BillingTests
         public bool IsConfigured => true;
 
         public Task<BillingBalance> GetBalanceAsync(CancellationToken cancellationToken) => Task.FromResult(new BillingBalance(Balance, "RUB", true));
+    }
+
+    [Fact]
+    public void Monthly_spend_follows_moscow_time_not_the_machine_clock()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 31, 22, 0, 0, TimeSpan.Zero));
+        using var store = new BotStateStore(Options.Create(TestEnvironment.KnowledgeBaseOptions()), clock);
+        Assert.Equal("cost_rub:2027-01", store.MonthKey());
     }
 
     [Fact]

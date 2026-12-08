@@ -7,7 +7,7 @@ namespace TgAiBot.Core.Answering;
 /// <summary>Builds the messages for the model. Change <see cref="Version"/> when the prompt changes (it is part of the cache key).</summary>
 public static class PromptBuilder
 {
-    public const string Version = "6";
+    public const string Version = "7";
 
     /// <summary>Second user message when the first answer had no fragment markers.</summary>
     public const string CitationReminder =
@@ -40,9 +40,11 @@ public static class PromptBuilder
     public static string BuildKnowledgeSystemPrompt(IReadOnlyList<ContextFragment> fragments)
     {
         ArgumentNullException.ThrowIfNull(fragments);
+        // Rules 1–10 live in SystemPrompt. These two continue the numbering: reusing 8 and 9
+        // replaced the glossary and the «do not mix lists» rule in the default full-context mode.
         var builder = new StringBuilder(SystemPrompt).AppendLine()
-            .AppendLine("8. Ниже — полный текст документов, разбитый на пронумерованные фрагменты. Других сведений у тебя нет.")
-            .AppendLine("9. Если вопрос состоит из нескольких частей, ответь на каждую; для части без ответа во фрагментах используй фразу из правила 3.")
+            .AppendLine("11. Ниже — полный текст документов, разбитый на пронумерованные фрагменты. Других сведений у тебя нет.")
+            .AppendLine("12. Если вопрос состоит из нескольких частей, ответь на каждую; для части без ответа во фрагментах используй фразу из правила 3.")
             .AppendLine()
             .AppendLine("ДОКУМЕНТЫ:");
         AppendFragments(builder, fragments);

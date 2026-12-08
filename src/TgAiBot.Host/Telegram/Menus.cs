@@ -18,7 +18,7 @@ public static class Menus
 
     /// <summary>Hint shown after «Задать вопрос»: type the question as a normal message.</summary>
     public const string AskText =
-        "Напишите вопрос обычным сообщением — например: «Какие вступительные экзамены?» или «Сколько стоит обучение?». Отвечу по документам программы и укажу источник.";
+        "Напишите вопрос обычным сообщением — например: «Какие вступительные экзамены?» или «Сколько стоит обучение?». Отвечу только по документам программы.";
 
     public static ReplyKeyboardMarkup MainKeyboard(bool isAdmin)
     {

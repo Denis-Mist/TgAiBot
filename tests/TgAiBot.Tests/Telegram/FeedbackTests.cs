@@ -66,6 +66,7 @@ public class FeedbackTests(KnowledgeBaseFixture fixture) : IClassFixture<Knowled
         var state = new BotStateStore(Options.Create(_stateOptions), clock);
         var panel = new AdminPanel(
             telegram, Options.Create(new BillingOptions()), Options.Create(new YandexAiOptions()), feedbackOptions,
+            Options.Create(new SearchOptions()),
             fixture.Provider, library, state, store, new FakeAiService(configured: false),
             new UnconfiguredBilling(), NullLogger<AdminPanel>.Instance);
         var sender = new TelegramHostTests.RecordingSender();
@@ -226,6 +227,49 @@ public class FeedbackTests(KnowledgeBaseFixture fixture) : IClassFixture<Knowled
         Assert.Equal(0, answers2.Calls);
         Assert.Contains(sender2.Messages, m => m.ChatId == UserChat && m.Text.Contains("Ответ реплаем", StringComparison.Ordinal));
         Assert.Equal(0, await store2.CountUnansweredAsync(ct));
+    }
+
+    [Fact]
+    public async Task Reply_to_the_copied_photo_reaches_the_user()
+    {
+        var (processor, store, sender, answers, _) = Create();
+        var ct = TestContext.Current.CancellationToken;
+        await processor.ProcessAsync(UserText(Menus.FeedbackButton), ct);
+        await processor.ProcessAsync(UserText("Смотрите", messageId: 55, photo: true), ct);
+        var copyId = sender.Copied.First(c => c.ToChatId == AdminA).CopyId;
+
+        sender.Messages.Clear();
+        await processor.ProcessAsync(new IncomingMessage(AdminA, AdminA, "Вижу фото", MessageId: 90, ReplyToMessageId: copyId), ct);
+
+        Assert.Equal(0, answers.Calls);
+        Assert.Contains(sender.Messages, m => m.ChatId == UserChat && m.Text.Contains("Вижу фото", StringComparison.Ordinal));
+        Assert.Equal(0, await store.CountUnansweredAsync(ct));
+    }
+
+    [Fact]
+    public async Task Failed_delivery_keeps_the_ticket_unanswered()
+    {
+        var (processor, store, sender, answers, _) = Create();
+        var ct = TestContext.Current.CancellationToken;
+        await processor.ProcessAsync(UserText(Menus.FeedbackButton), ct);
+        await processor.ProcessAsync(UserText("Нужна помощь"), ct);
+        sender.UndeliverableChatId = UserChat;
+        sender.Messages.Clear();
+
+        await processor.HandleCallbackAsync(new IncomingCallback("r", AdminA, AdminA, "fb:reply:1"), ct);
+        await processor.ProcessAsync(new IncomingMessage(AdminA, AdminA, "Ответ, который не дойдёт"), ct);
+
+        Assert.Equal(0, answers.Calls);
+        Assert.Contains(sender.Messages, m => m.ChatId == AdminA && m.Text == FeedbackFormatter.ReplyNotDelivered);
+        Assert.DoesNotContain(sender.Messages, m => m.ChatId == UserChat && m.Text.Contains("Ответ от администратора", StringComparison.Ordinal));
+        Assert.Equal(1, await store.CountUnansweredAsync(ct));
+
+        sender.UndeliverableChatId = null;
+        sender.Messages.Clear();
+        await processor.HandleCallbackAsync(new IncomingCallback("r2", AdminA, AdminA, "fb:reply:1"), ct);
+        await processor.ProcessAsync(new IncomingMessage(AdminA, AdminA, "Теперь дойдёт"), ct);
+        Assert.Contains(sender.Messages, m => m.ChatId == UserChat && m.Text.Contains("Теперь дойдёт", StringComparison.Ordinal));
+        Assert.Equal(0, await store.CountUnansweredAsync(ct));
     }
 
     [Fact]

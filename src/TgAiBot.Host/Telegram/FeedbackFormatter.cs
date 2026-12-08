@@ -34,7 +34,8 @@ public static class FeedbackFormatter
 
     public const string ReplySent = "✅ Ответ отправлен пользователю.";
 
-    public const string ReplyNotDelivered = "⚠️ Не удалось доставить ответ: пользователь, возможно, заблокировал бота.";
+    public const string ReplyNotDelivered =
+        "⚠️ Не удалось доставить ответ: пользователь, возможно, заблокировал бота. Обращение осталось без ответа — его можно отправить снова из «Обращения».";
 
     public const string ReplyEmpty = "Напишите ответ текстом. Чтобы передумать, нажмите «Отмена».";
 

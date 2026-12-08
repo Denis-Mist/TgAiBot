@@ -19,6 +19,20 @@ public class GroundingAndComposerTests
             ContentEntity.Program, null, number));
 
     [Fact]
+    public void Full_context_prompt_keeps_glossary_and_list_rules()
+    {
+        var prompt = PromptBuilder.BuildKnowledgeSystemPrompt([Fragment(1, "Факт о программе.", slide: null, page: 1)]);
+        Assert.Equal("7", PromptBuilder.Version);
+        Assert.Contains("8. Понимай разговорные слова", prompt, StringComparison.Ordinal);
+        Assert.Contains("9. Не смешивай списки", prompt, StringComparison.Ordinal);
+        Assert.Contains("10. Если сообщение слишком общее", prompt, StringComparison.Ordinal);
+        Assert.Contains("11. Ниже — полный текст документов", prompt, StringComparison.Ordinal);
+        Assert.Contains("12. Если вопрос состоит из нескольких частей", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n8. Ниже", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n9. Если вопрос состоит", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Grounded_answer_passes()
     {
         var result = GroundingValidator.Validate("Очно — 4 года, очно-заочно — 5 лет [1]. Звоните (495) 377-77-88 [2].", Fragments, "срок?", true);

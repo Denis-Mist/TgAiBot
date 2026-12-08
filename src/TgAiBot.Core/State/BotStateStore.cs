@@ -11,7 +11,10 @@ public enum AnswerMode
     /// <summary>Default: the whole knowledge base goes to the model with every question.</summary>
     Full,
 
-    /// <summary>«Экономия ИИ»: local search first; the model gets only relevant fragments and is not called when nothing is found.</summary>
+    /// <summary>
+    /// «Экономия ИИ»: local search first; the model gets only relevant fragments.
+    /// When nothing is relevant and <c>Search:EconomyFallbackToFull</c> is on, the whole knowledge base is sent instead.
+    /// </summary>
     Economy,
 }
 
@@ -129,8 +132,12 @@ public sealed class BotStateStore(IOptions<KnowledgeBaseOptions> options, TimePr
             Long("completion_tokens"), values.GetValueOrDefault("cost_rub"), values.GetValueOrDefault(MonthKey()));
     }
 
-    /// <summary>Key of the current month's spend counter, e.g. «cost_rub:2026-12».</summary>
-    public string MonthKey() => "cost_rub:" + timeProvider.GetLocalNow().ToString("yyyy-MM", CultureInfo.InvariantCulture);
+    /// <summary>
+    /// Key of the current month's spend counter, e.g. «cost_rub:2026-12».
+    /// The month follows Moscow time (UTC+3, no DST), the same clock the admin panel shows, not the machine's time zone.
+    /// </summary>
+    public string MonthKey() =>
+        "cost_rub:" + timeProvider.GetUtcNow().ToOffset(TimeSpan.FromHours(3)).ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
     private async Task AddAsync(IReadOnlyList<(string Key, double Delta)> deltas, CancellationToken cancellationToken)
     {

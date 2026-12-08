@@ -201,9 +201,10 @@ public sealed partial class MessageProcessor
                 await _feedback.RememberForwardAsync(ticket.Id, adminId, sentId, cancellationToken).ConfigureAwait(false);
             }
 
-            if (hasMedia && message.MessageId > 0)
+            if (hasMedia && message.MessageId > 0 &&
+                await _sender.CopyMessageAsync(adminId, message.ChatId, message.MessageId, cancellationToken).ConfigureAwait(false) is { } copyId)
             {
-                await _sender.CopyMessageAsync(adminId, message.ChatId, message.MessageId, cancellationToken).ConfigureAwait(false);
+                await _feedback.RememberForwardAsync(ticket.Id, adminId, copyId, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -243,12 +244,18 @@ public sealed partial class MessageProcessor
     private async Task DeliverAdminReplyAsync(
         FeedbackMessage ticket, string text, long adminChatId, long adminUserId, CancellationToken cancellationToken)
     {
-        await _feedback.MarkAnsweredAsync(ticket.Id, text, cancellationToken).ConfigureAwait(false);
-        await _feedback.ClearSessionAsync(adminUserId, cancellationToken).ConfigureAwait(false);
         var delivered = await _sender.SendHtmlAsync(ticket.ChatId, FeedbackFormatter.UserReply(text), Keyboard(ticket.UserId), cancellationToken)
             .ConfigureAwait(false);
-        var confirm = delivered is null ? FeedbackFormatter.ReplyNotDelivered : FeedbackFormatter.ReplySent;
-        await SendWithKeyboardAsync(adminChatId, adminUserId, confirm, cancellationToken).ConfigureAwait(false);
+        await _feedback.ClearSessionAsync(adminUserId, cancellationToken).ConfigureAwait(false);
+        if (delivered is null)
+        {
+            // Leave the ticket unanswered: a blocked user or a network error must not swallow the reply.
+            await SendWithKeyboardAsync(adminChatId, adminUserId, FeedbackFormatter.ReplyNotDelivered, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await _feedback.MarkAnsweredAsync(ticket.Id, text, cancellationToken).ConfigureAwait(false);
+        await SendWithKeyboardAsync(adminChatId, adminUserId, FeedbackFormatter.ReplySent, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> AtRateLimitAsync(long userId, CancellationToken cancellationToken) =>

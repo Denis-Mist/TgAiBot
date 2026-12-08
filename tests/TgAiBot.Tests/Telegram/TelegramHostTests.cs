@@ -41,6 +41,11 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
         public Task<int?> SendHtmlAsync(long chatId, string html, ReplyMarkup? markup, CancellationToken cancellationToken)
         {
+            if (UndeliverableChatId == chatId)
+            {
+                return Task.FromResult<int?>(null);
+            }
+
             int id;
             lock (Messages)
             {
@@ -82,6 +87,11 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
 
         public Task<int?> SendTextAsync(long chatId, string text, CancellationToken cancellationToken, ReplyMarkup? markup = null)
         {
+            if (UndeliverableChatId == chatId)
+            {
+                return Task.FromResult<int?>(null);
+            }
+
             int id;
             lock (Messages)
             {
@@ -110,7 +120,10 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
             return Task.CompletedTask;
         }
 
-        public List<(long ToChatId, long FromChatId, int MessageId)> Copied { get; } = [];
+        public List<(long ToChatId, long FromChatId, int MessageId, int CopyId)> Copied { get; } = [];
+
+        /// <summary>Sends to this chat are reported as not delivered (the user blocked the bot or the network failed).</summary>
+        public long? UndeliverableChatId { get; set; }
 
         public Task<int?> CopyMessageAsync(long toChatId, long fromChatId, int messageId, CancellationToken cancellationToken)
         {
@@ -118,7 +131,7 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
             lock (Messages)
             {
                 id = _nextId++;
-                Copied.Add((toChatId, fromChatId, messageId));
+                Copied.Add((toChatId, fromChatId, messageId, id));
             }
 
             return Task.FromResult<int?>(id);
@@ -151,7 +164,8 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         var stateOptions = Options.Create(TestEnvironment.KnowledgeBaseOptions());
         var feedback = new FeedbackStore(stateOptions, TimeProvider.System);
         var feedbackOptions = Options.Create(new FeedbackOptions());
-        var panel = new AdminPanel(telegram, Options.Create(new BillingOptions()), Options.Create(new YandexAiOptions()), feedbackOptions, fixture.Provider,
+        var panel = new AdminPanel(telegram, Options.Create(new BillingOptions()), Options.Create(new YandexAiOptions()), feedbackOptions,
+            Options.Create(new SearchOptions()), fixture.Provider,
             library, State, feedback, new FakeAiService(configured: false), new StubBilling(), NullLogger<AdminPanel>.Instance);
         return new(answers, sender, panel, feedback, telegram, feedbackOptions, TimeProvider.System, NullLogger<MessageProcessor>.Instance);
     }
@@ -231,6 +245,8 @@ public class TelegramHostTests(KnowledgeBaseFixture fixture) : IClassFixture<Kno
         Assert.Contains("Модель: не подключена", sender.Messages[1].Text, StringComparison.Ordinal);
         Assert.Contains("проверка не настроена", sender.Messages[1].Text, StringComparison.Ordinal);
         Assert.Contains("Экономия ИИ", sender.Messages[2].Text, StringComparison.Ordinal);
+        Assert.Contains("обрабатывается как в режиме «ИИ сразу»", sender.Messages[2].Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("модель не вызывается", sender.Messages[2].Text, StringComparison.Ordinal);
         Assert.Equal(AnswerMode.Economy, await State.GetModeAsync(TestContext.Current.CancellationToken));
         Assert.Contains(TestEnvironment.BookletName, sender.Messages[3].Text, StringComparison.Ordinal);
         var deleteButtons = Assert.IsType<InlineKeyboardMarkup>(sender.Markups[3]).InlineKeyboard.SelectMany(r => r).Count(b => b.CallbackData!.StartsWith("adm:del:", StringComparison.Ordinal));
